@@ -1,5 +1,10 @@
-import api from './api'
+﻿import api from './api'
 import { unwrap, unwrapList } from './helpers'
+
+export async function listGatewayCapabilities() {
+  const { data } = await api.get('/gateway-capabilities')
+  return unwrapList(data)
+}
 
 export async function listGatewayConnections() {
   const { data } = await api.get('/gateway-connections')

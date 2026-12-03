@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Models\Environment;
+use App\Services\Gateway\GatewayAdapterRegistry;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -17,13 +18,14 @@ class GatewayConnectionRequest extends FormRequest
     public function rules(): array
     {
         $isCreate = $this->isMethod('post');
+        $types = app(GatewayAdapterRegistry::class)->supportedTypes();
 
         return [
             'project_id' => $isCreate
                 ? ['required', 'integer', 'exists:projects,id']
                 : ['sometimes', 'required', 'integer', 'exists:projects,id'],
             'environment_id' => ['nullable', 'integer', 'exists:environments,id'],
-            'type' => ['sometimes', 'string', Rule::in(['apisix'])],
+            'type' => ['sometimes', 'string', Rule::in($types)],
             'name' => ['required', 'string', 'max:150'],
             'management_url' => ['required', 'url', 'max:500'],
             'auth_type' => ['sometimes', 'string', Rule::in(['api_key'])],
@@ -37,6 +39,14 @@ class GatewayConnectionRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
+            if ($this->filled('type')) {
+                $type = (string) $this->input('type');
+                $registry = app(GatewayAdapterRegistry::class);
+                if ($registry->capability($type) && ! $registry->isImplemented($type)) {
+                    $validator->errors()->add('type', "Gateway type [{$type}] is registered but not yet implemented in this build. APISIX is currently supported for live discovery.");
+                }
+            }
+
             if (! $this->filled('environment_id')) {
                 return;
             }

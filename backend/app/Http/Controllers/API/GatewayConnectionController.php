@@ -14,7 +14,7 @@ use App\Models\Project;
 use App\Services\AuditService;
 use App\Services\Discovery\DiscoveryService;
 use App\Services\Gateway\Exceptions\GatewayException;
-use App\Services\Gateway\GatewayAdapterInterface;
+use App\Services\Gateway\GatewayAdapterRegistry;
 use App\Services\RedactionService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,7 +28,7 @@ class GatewayConnectionController extends Controller
     public function __construct(
         private readonly AuditService $audit,
         private readonly DiscoveryService $discovery,
-        private readonly GatewayAdapterInterface $adapter,
+        private readonly GatewayAdapterRegistry $adapters,
         private readonly RedactionService $redaction,
     ) {
     }
@@ -98,6 +98,7 @@ class GatewayConnectionController extends Controller
         $this->audit->record('gateway_connection.created', $connection, [], [
             'project_id' => $connection->project_id,
             'name' => $connection->name,
+            'type' => $connection->type,
             'management_url' => $connection->management_url,
             'key_hint' => $connection->key_hint,
         ]);
@@ -135,6 +136,7 @@ class GatewayConnectionController extends Controller
             'project_id',
             'environment_id',
             'name',
+            'type',
             'management_url',
             'auth_type',
             'key_hint',
@@ -158,6 +160,7 @@ class GatewayConnectionController extends Controller
             'project_id',
             'environment_id',
             'name',
+            'type',
             'management_url',
             'auth_type',
             'key_hint',
@@ -175,6 +178,7 @@ class GatewayConnectionController extends Controller
         $this->audit->record('gateway_connection.deleted', $connection, $connection->only([
             'project_id',
             'name',
+            'type',
             'management_url',
             'key_hint',
         ]), []);
@@ -191,7 +195,7 @@ class GatewayConnectionController extends Controller
         $started = hrtime(true);
 
         try {
-            $result = $this->adapter->testConnection($connection);
+            $result = $this->adapters->forConnection($connection)->testConnection($connection);
             $connection->update(['status' => 'active', 'last_error' => null]);
         } catch (GatewayException $exception) {
             $message = $this->redaction->sanitizeMessage(

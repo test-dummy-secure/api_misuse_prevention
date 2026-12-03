@@ -18,7 +18,7 @@ class ApisixAdapter implements GatewayAdapterInterface
     {
         $started = hrtime(true);
 
-        $this->fetchPage($connection, 'routes', 1, 1);
+        $this->fetchPage($connection, 'routes', 1, 10);
 
         $latency = (int) round((hrtime(true) - $started) / 1_000_000);
 
@@ -36,7 +36,7 @@ class ApisixAdapter implements GatewayAdapterInterface
         }
 
         $page = 1;
-        $pageSize = max(1, min(100, (int) config('services.apisix.page_size', 100)));
+        $pageSize = max(10, min(100, (int) config('services.apisix.page_size', 100)));
         $maxPages = 100;
         $collected = [];
         $total = null;

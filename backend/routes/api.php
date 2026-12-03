@@ -1,9 +1,10 @@
-<?php
+﻿<?php
 
 use App\Http\Controllers\API\AuthController;
 use App\Http\Controllers\API\DashboardController;
 use App\Http\Controllers\API\DiscoveredApiController;
 use App\Http\Controllers\API\EnvironmentController;
+use App\Http\Controllers\API\GatewayCapabilityController;
 use App\Http\Controllers\API\GatewayConnectionController;
 use App\Http\Controllers\API\HealthController;
 use App\Http\Controllers\API\InternalWorkerResultController;
@@ -15,9 +16,12 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/health', [HealthController::class, 'show']);
 
+Route::middleware('internal.worker')
+    ->post('/internal/worker/results', [InternalWorkerResultController::class, 'store']);
+
 Route::prefix('auth')->group(function (): void {
-    Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
-    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+    Route::post('/register', [AuthController::class, 'register']);
+    Route::post('/login', [AuthController::class, 'login']);
 
     Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('/logout', [AuthController::class, 'logout']);
@@ -26,6 +30,8 @@ Route::prefix('auth')->group(function (): void {
 });
 
 Route::middleware('auth:sanctum')->group(function (): void {
+    Route::get('/gateway-capabilities', [GatewayCapabilityController::class, 'index']);
+
     Route::apiResource('projects', ProjectController::class);
 
     Route::get('/projects/{project}/environments', [EnvironmentController::class, 'index']);
@@ -58,9 +64,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
     Route::get('/findings', [SecurityFindingController::class, 'index']);
     Route::patch('/findings/{finding}/status', [SecurityFindingController::class, 'updateStatus']);
-    Route::post('/projects/{project}/reports', [ProjectReportController::class, 'generate']);
+
+    Route::post('/projects/{project}/reports', [ProjectReportController::class, 'store']);
     Route::get('/reports/{report}/download', [ProjectReportController::class, 'download']);
 });
-
-Route::post('/internal/worker/results', [InternalWorkerResultController::class, 'store'])
-    ->middleware('internal.worker');

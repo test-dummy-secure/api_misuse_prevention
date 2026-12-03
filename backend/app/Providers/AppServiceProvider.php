@@ -2,8 +2,7 @@
 
 namespace App\Providers;
 
-use App\Services\Gateway\ApisixAdapter;
-use App\Services\Gateway\GatewayAdapterInterface;
+use App\Services\Gateway\GatewayAdapterRegistry;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -14,7 +13,7 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->app->bind(GatewayAdapterInterface::class, ApisixAdapter::class);
+        $this->app->singleton(GatewayAdapterRegistry::class);
     }
 
     public function boot(): void

@@ -127,6 +127,7 @@ class Runner:
         return Result(
             assessment_run_id=run_id,
             assessment_result_id=result_id,
+            assessment_api_item_id=data.get("assessment_api_item_id"),
             status=Status.BLOCKED,
             finding_classification=FindingClassification.INCONCLUSIVE,
             severity=Severity.INFORMATIONAL,
@@ -304,6 +305,7 @@ class Runner:
         return Result(
             assessment_run_id=job.assessment_run_id,
             assessment_result_id=job.assessment_result_id,
+            assessment_api_item_id=job.assessment_api_item_id,
             status=status,
             finding_classification=classification,
             severity=severity,

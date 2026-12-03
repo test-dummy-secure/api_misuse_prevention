@@ -15,6 +15,7 @@ import { useToast } from 'primevue/usetoast'
 import {
   createGatewayConnection,
   deleteGatewayConnection,
+  listGatewayCapabilities,
   listGatewayConnections,
   listSyncRuns,
   syncGatewayConnection,
@@ -68,7 +69,8 @@ const syncRuns = ref([])
 const historyLoading = ref(false)
 const historyError = ref('')
 
-const gatewayTypeOptions = [{ label: 'Apache APISIX', value: 'apisix' }]
+const gatewayCapabilities = ref([])
+const gatewayTypeOptions = ref([{ label: 'Apache APISIX', value: 'apisix', implemented: true, status: 'implemented' }])
 const authTypeOptions = [{ label: 'API key (X-API-KEY)', value: 'api_key' }]
 
 watch(createVisible, (visible) => {
@@ -169,6 +171,30 @@ async function loadProjects() {
     })
   } finally {
     projectsLoading.value = false
+  }
+}
+
+async function loadGatewayCapabilities() {
+  try {
+    const catalog = await listGatewayCapabilities()
+    gatewayCapabilities.value = catalog
+    gatewayTypeOptions.value = catalog.map((item) => ({
+      label: `${item.label}${item.implemented ? '' : ' (planned)'}`,
+      value: item.type,
+      implemented: !!item.implemented,
+      disabled: !item.implemented,
+      status: item.status,
+      description: item.description,
+    }))
+    const implemented = gatewayTypeOptions.value.find((o) => o.implemented)
+    if (implemented) form.type = implemented.value
+  } catch (requestError) {
+    toast.add({
+      severity: 'warn',
+      summary: 'Gateway catalog unavailable',
+      detail: getErrorMessage(requestError, 'Using built-in gateway types.'),
+      life: 5000,
+    })
   }
 }
 
@@ -411,8 +437,12 @@ function errorPreview(row) {
   return prettyJson(redactSensitive(value))
 }
 
+function selectedGatewayCapability() {
+  return gatewayCapabilities.value.find((item) => item.type === form.type) || null
+}
+
 onMounted(async () => {
-  await Promise.allSettled([loadConnections(), loadProjects()])
+  await Promise.allSettled([loadConnections(), loadProjects(), loadGatewayCapabilities()])
 })
 </script>
 
@@ -637,9 +667,21 @@ onMounted(async () => {
               :options="gatewayTypeOptions"
               option-label="label"
               option-value="value"
+              option-disabled="disabled"
               class="w-full"
               :disabled="creating"
-            />
+            >
+              <template #option="{ option }">
+                <div class="flex w-full items-center justify-between gap-2">
+                  <span>{{ option.label }}</span>
+                  <Tag v-if="!option.implemented" value="Planned" severity="warn" />
+                </div>
+              </template>
+            </Select>
+            <p v-if="selectedGatewayCapability()" class="field-hint">
+              {{ selectedGatewayCapability().description }}
+              <span v-if="!selectedGatewayCapability().implemented"> Live discovery is not implemented yet for this type; APISIX is currently supported.</span>
+            </p>
           </div>
           <div>
             <label for="auth-type" class="field-label">Authentication type</label>

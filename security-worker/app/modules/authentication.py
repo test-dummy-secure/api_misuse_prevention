@@ -52,6 +52,7 @@ class AuthenticationModule(SecurityModule):
     def run(self, ctx) -> ModuleOutcome:
         evidence = []
         assertions: list[dict] = []
+        auth_required = metadata_bool(ctx, "auth_required", "authentication_required")
 
         try:
             baseline = None
@@ -108,26 +109,44 @@ class AuthenticationModule(SecurityModule):
                 severity = self._severity_for(unauth_signals)
                 if baseline is not None and baseline.is_success:
                     if unauth_signals:
-                        return verified(
+                        if auth_required:
+                            return verified(
+                                ctx,
+                                "unauthenticated request returned data with sensitive markers "
+                                "while an authenticated baseline also succeeded",
+                                severity=severity,
+                                impact=(
+                                    "An unauthenticated caller may read data that the API "
+                                    "appears to treat as protected."
+                                ),
+                                recommendation=(
+                                    "Enforce authentication on this route and confirm the "
+                                    "finding with a request from a clean, unauthenticated client."
+                                ),
+                                evidence=evidence,
+                                assertions=[
+                                    {
+                                        "assertion": "unauthenticated_sensitive_data",
+                                        "signals": unauth_signals[:20],
+                                    }
+                                ],
+                            )
+                        return potential(
                             ctx,
-                            "unauthenticated request returned data with sensitive markers "
-                            "while an authenticated baseline also succeeded",
+                            "unauthenticated request returned sensitive markers, but the "
+                            "endpoint was not declared auth-required",
                             severity=severity,
                             impact=(
-                                "An unauthenticated caller may read data that the API "
-                                "appears to treat as protected."
+                                "The response contains sensitive markers, but configured "
+                                "credentials alone do not establish that this route should "
+                                "require authentication."
                             ),
                             recommendation=(
-                                "Enforce authentication on this route and confirm the "
-                                "finding with a request from a clean, unauthenticated client."
+                                "Confirm the route's intended access policy. If it is "
+                                "protected, declare it auth-required and enforce authentication."
                             ),
                             evidence=evidence,
-                            assertions=[
-                                {
-                                    "assertion": "unauthenticated_sensitive_data",
-                                    "signals": unauth_signals[:20],
-                                }
-                            ],
+                            reason="credentials_ref provides a baseline, not an access-policy expectation",
                         )
                     if (
                         response_fingerprint(unauth) == response_fingerprint(baseline)
@@ -156,7 +175,7 @@ class AuthenticationModule(SecurityModule):
                         evidence=evidence,
                     )
 
-                if metadata_bool(ctx, "auth_required", "authentication_required"):
+                if auth_required:
                     if unauth_signals:
                         return verified(
                             ctx,

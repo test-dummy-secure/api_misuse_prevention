@@ -47,6 +47,24 @@ compose() {
   docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" --compatibility "$@"
 }
 
+set_local_env_value() {
+  local key="$1" value="$2" tmp
+  tmp="$(mktemp)"
+  awk -v key="$key" -v value="$value" '
+    BEGIN { found = 0 }
+    index($0, key "=") == 1 { print key "=" value; found = 1; next }
+    { print }
+    END { if (!found) print key "=" value }
+  ' "$ENV_FILE" > "$tmp"
+  cat "$tmp" > "$ENV_FILE"
+  rm -f "$tmp"
+  export "$key=$value"
+}
+
+random_hex() {
+  openssl rand -hex 32
+}
+
 fail() {
   echo "ERROR: $*" >&2
   echo "--- compose status ---" >&2
@@ -131,6 +149,21 @@ fi
 
 load_dotenv "$ENV_FILE"
 
+if [[ -z "${MYSQL_PASSWORD:-}" || "${MYSQL_PASSWORD}" =~ replace-me|change-me ]]; then
+  fail "Set MYSQL_PASSWORD in $ENV_FILE and create the matching XAMPP MySQL user before bootstrap."
+fi
+
+for key in APISIX_ADMIN_KEY APISIX_VIEWER_KEY MYSQL_ROOT_PASSWORD INTERNAL_WORKER_TOKEN; do
+  value="${!key:-}"
+  if [[ -z "$value" || "$value" =~ replace-me|change-me ]]; then
+    set_local_env_value "$key" "$(random_hex)"
+  fi
+done
+
+if [[ -z "${APP_KEY:-}" ]]; then
+  set_local_env_value APP_KEY "base64:$(openssl rand -base64 32 | tr -d '\r\n')"
+fi
+
 if grep -Eq 'replace-me|change-me' "$ENV_FILE" 2>/dev/null; then
   echo "WARNING: $ENV_FILE still contains replace-me/change-me placeholders." >&2
   echo "         Replace APISIX_*_KEY, DB passwords, and INTERNAL_WORKER_TOKEN." >&2
@@ -143,13 +176,17 @@ fi
 echo "==> Ensuring shared Docker network"
 ENV_FILE="$ENV_FILE" bash "$SCRIPT_DIR/create-network.sh" || fail "could not create the Docker network"
 
+if [[ "${DB_HOST:-host.docker.internal}" == "host.docker.internal" ]] &&
+   ! timeout 2 bash -c "</dev/tcp/127.0.0.1/${DB_PORT:-3306}" 2>/dev/null; then
+  fail "MySQL is not listening on 127.0.0.1:${DB_PORT:-3306}. Start XAMPP MySQL before bootstrap."
+fi
+
 echo "==> Starting stack (build + pull; this can take a while)"
 compose up -d --build || fail "docker compose up failed"
 
 echo "==> Waiting for services"
-wait_container mysql || fail "MySQL did not become ready"
 wait_container redis || fail "Redis did not become ready"
-wait_http "APISIX Admin API" "http://127.0.0.1:${APISIX_ADMIN_PORT:-9180}/apisix/admin/routes?page=1&page_size=1" "200" "${APISIX_ADMIN_KEY:-}" \
+wait_http "APISIX Admin API" "http://127.0.0.1:${APISIX_ADMIN_PORT:-9180}/apisix/admin/routes?page=1&page_size=10" "200" "${APISIX_ADMIN_KEY:-}" \
   || fail "APISIX Admin API did not become ready"
 wait_http "crAPI web health" "http://127.0.0.1:${CRAPI_WEB_PORT:-8888}/health" "200" \
   || fail "crAPI web did not become healthy"
@@ -162,7 +199,7 @@ if ! ENV_FILE="$ENV_FILE" bash "$SCRIPT_DIR/register-crapi-routes.sh"; then
 fi
 
 echo "==> Running database migrations"
-compose exec -T backend php artisan migrate --force || fail "php artisan migrate failed"
+compose exec -T backend php artisan migrate --seed --force || fail "database migrations or seeders failed"
 
 cat <<EOF
 

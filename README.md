@@ -1,17 +1,15 @@
-# API Misuse Prevention Platform
+﻿# API Misuse Prevention Platform
 
 Local-first platform for discovering APIs through Apache APISIX, assessing them
 with controlled security tests, and producing project reports. The repository
 contains the Laravel API, Vue frontend, Python security worker, infrastructure,
 and an isolated OWASP crAPI target stack.
 
-> **Runtime verification: NOT RUN.**
->
-> The current workstation has no Docker Engine/Compose, no WSL distribution, and
-> no PHP/Composer/Python runtime. No container was started, no migration was
-> executed, and no endpoint below was verified. Every runtime claim in this
-> repository must be treated as a plan until it is exercised on a Docker-capable
-> host and the result is recorded.
+> **Local runtime verified; feature-level end-to-end testing remains.** The
+> current workstation builds and starts the Docker stack with XAMPP MariaDB.
+> Frontend, backend, crAPI, APISIX, and registered gateway health routes have
+> returned HTTP 200. Authentication, API discovery, assessment execution, and
+> report workflows still need a signed-in user test.
 
 ## Documentation
 
@@ -20,18 +18,22 @@ and an isolated OWASP crAPI target stack.
 | [Project overview](docs/PROJECT_OVERVIEW.md) | Scope, stack, and explicit non-goals |
 | [Architecture](docs/ARCHITECTURE.md) | Components, data flows, trust boundaries |
 | [Database design](docs/DATABASE_DESIGN.md) | Schema, constraints, history |
-| [APISIX integration](docs/APISIX_INTEGRATION.md) | Admin API usage and discovery normalization |
-| [API discovery design](docs/API_DISCOVERY_DESIGN.md) | Discovery and categorization flow |
-| [Security testing design](docs/SECURITY_TESTING_DESIGN.md) | Test execution and evidence model |
-| [Reporting design](docs/REPORTING_DESIGN.md) | Report generation and comparison |
-| [Development setup](docs/DEVELOPMENT_SETUP.md) | Planned local workflow and blockers |
+| [Gateway integration design](docs/GATEWAY_INTEGRATION_DESIGN.md) | Adapter contract and all-gateway capability matrix |
+| [API discovery design](docs/API_DISCOVERY_DESIGN.md) | Discovery and normalization flow |
+| [API classification design](docs/API_CLASSIFICATION_DESIGN.md) | Category suggestion, confidence, manual review |
+| [APISIX integration](docs/APISIX_INTEGRATION.md) | APISIX Admin API usage and normalization |
+| [Security assessment design](docs/SECURITY_ASSESSMENT_DESIGN.md) | Modes, planning, orchestration, safety controls |
+| [Security testing design](docs/SECURITY_TESTING_DESIGN.md) | Worker contracts and module behavior |
+| [Risk analysis design](docs/RISK_ANALYSIS_DESIGN.md) | Transparent risk scoring and confidence model |
+| [Reporting design](docs/REPORTING_DESIGN.md) | Report generation and coverage rules |
+| [Development setup](docs/DEVELOPMENT_SETUP.md) | Local XAMPP/Docker workflow and verification |
 | [Implementation plan](docs/IMPLEMENTATION_PLAN.md) | Milestones and sequencing |
-| [Project progress](docs/PROJECT_PROGRESS.md) | Current status notes |
+| [Project progress](docs/PROJECT_PROGRESS.md) | Current status and requirement gap audit |
 
 ## Stack at a glance
 
 ```text
-Browser -> Vue frontend -> Laravel API -> MySQL (system of record)
+Browser -> Vue frontend -> Laravel API -> XAMPP MySQL (system of record)
                                 |-----> Redis (cache/queues/sessions)
                                 |-----> Laravel queue worker
                                 |-----> Python security worker
@@ -46,6 +48,7 @@ backend port needs to be published.
 ## Prerequisites
 
 - Docker Engine 24+ with Compose v2 (`docker compose`), or Docker Desktop.
+- XAMPP MySQL/MariaDB listening on port 3306 for the platform database.
 - Linux containers, at least 8 GB RAM recommended for APISIX + crAPI + platform
   services, and about 10 GB free disk for images/volumes.
 - `bash` + `curl` (Git Bash or WSL) **or** Windows PowerShell 5.1+ with
@@ -54,24 +57,19 @@ backend port needs to be published.
   - `backend/Dockerfile` (PHP, expected to serve on port 8000)
   - `frontend/Dockerfile` (Vue dev/static server, expected on port 5173)
   - `security-worker/Dockerfile` (Python worker)
-- These host ports free (published on loopback only):
-  `9080`, `9180`, `8000`, `5173`, `8888`, `8025`, `3306`, `6379`.
+- XAMPP must own host port `3306`. These other host ports must be free
+  (published on loopback only): `9080`, `9180`, `8000`, `5173`, `8888`,
+  `8025`, and `6379`. The optional Docker MySQL service uses port `3307`.
 
 ## Quick start
 
-1. Create the local env file and replace the placeholders:
+1. Start MySQL in the XAMPP Control Panel. Copy `.env.example` to `.env`, set
+   `MYSQL_PASSWORD` to a local password, and create the database/user specified
+   by `MYSQL_DATABASE` and `MYSQL_USER` in XAMPP. The bootstrap generates the
+   remaining local secrets and application key:
 
    ```bash
    cp .env.example .env
-   # edit APISIX_ADMIN_KEY, APISIX_VIEWER_KEY, APP_KEY,
-   # MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, INTERNAL_WORKER_TOKEN
-   ```
-
-   On PowerShell:
-
-   ```powershell
-   Copy-Item .env.example .env
-   notepad .env
    ```
 
 2. Start everything with the bootstrap script:
@@ -87,11 +85,16 @@ backend port needs to be published.
 The bootstrap:
 
 - creates the external `NETWORK_NAME` bridge network if missing;
-- creates `.env` from `.env.example` only if it does not exist;
+- creates `.env` from `.env.example` only if it does not exist and replaces
+  untouched application secrets with cryptographically random values; it
+  requires `MYSQL_PASSWORD` to stay fixed so the XAMPP account and app remain
+  synchronized;
+- uses XAMPP MySQL for the platform database and the `chatbot` profile required
+  by the bundled crAPI web container;
 - runs `docker compose ... --compatibility up -d --build`;
-- waits for MySQL, Redis, the APISIX Admin API, crAPI web, and the backend;
+- waits for Redis, the APISIX Admin API, crAPI web, and the backend;
 - registers the crAPI routes in APISIX;
-- runs `php artisan migrate --force` in the backend container;
+- runs migrations and seeders in the backend container;
 - prints next steps and a manual verification reminder.
 
 It does **not** assert end-to-end success and does not replace the checklist
@@ -103,11 +106,15 @@ below.
 bash scripts/create-network.sh
 docker compose --env-file .env -f infra/docker-compose.yml --compatibility up -d --build
 bash scripts/register-crapi-routes.sh
-docker compose --env-file .env -f infra/docker-compose.yml --compatibility exec -T backend php artisan migrate --force
+docker compose --env-file .env -f infra/docker-compose.yml --compatibility exec -T backend php artisan migrate --seed --force
 ```
 
 `--compatibility` is retained because the official crAPI compose requires
 `docker compose -f docker-compose.yml --compatibility up -d`.
+The `.env` file enables the `chatbot` profile because crAPI web's Nginx config
+resolves the chatbot upstream at startup, even when the chatbot feature is not
+used. Start XAMPP MySQL before bootstrapping; the optional Docker MySQL profile
+is separate.
 
 ## Local endpoints
 
@@ -189,22 +196,23 @@ If any check fails, inspect `docker compose ... logs` before changing code.
 
 ## Troubleshooting
 
-- **`network api-discovery not found`** — run `bash scripts/create-network.sh`, or
+- **`network api-discovery not found`** â€” run `bash scripts/create-network.sh`, or
   let `bootstrap` create it.
-- **Compose complains about `APISIX_ADMIN_KEY` / `APISIX_VIEWER_KEY`** — `.env`
+- **Compose complains about `APISIX_ADMIN_KEY` / `APISIX_VIEWER_KEY`** â€” `.env`
   is missing or not passed. Always use `--env-file .env` from the repo root.
-- **Port already in use** — change the relevant `*_PORT` in `.env`; all mappings
+- **Port already in use** â€” change the relevant `*_PORT` in `.env`; all mappings
   are loopback-only.
-- **crAPI takes several minutes** — identity/community/workshop healthchecks can
+- **crAPI takes several minutes** â€” identity/community/workshop healthchecks can
   be slow on first start. Increase `WAIT_TIMEOUT` (bash) or `-WaitTimeout`
   (PowerShell).
-- **Frontend unreachable on 5173** — the frontend image may serve static nginx on
+- **Frontend unreachable on 5173** â€” the frontend image may serve static nginx on
   port 80 instead. Update the container-side port in
   `infra/docker-compose.yml`.
-- **Windows blocks the bootstrap script** — use
+- **Windows blocks the bootstrap script** â€” use
   `powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1`.
-- **No Docker/WSL** — runtime verification is impossible on this workstation;
-  see [docs/DEVELOPMENT_SETUP.md](docs/DEVELOPMENT_SETUP.md).
+- **Docker Desktop does not start** â€” ensure WSL 2 and Windows virtualization
+  are enabled, reboot if Windows requests it, and see
+  [docs/DEVELOPMENT_SETUP.md](docs/DEVELOPMENT_SETUP.md).
 
 ## Security boundaries
 
@@ -220,11 +228,11 @@ If any check fails, inspect `docker compose ... logs` before changing code.
 
 ## Known uncertainties
 
-- `backend/`, `frontend/`, and `security-worker/` are owned by other components
-  and currently contain no Dockerfiles. The compose build will fail until they
-  exist, and their container listen ports (8000/5173) are assumptions.
+- Container service readiness and the full crAPI/APISIX flow still require
+  runtime validation on this workstation.
 - APISIX route payloads use the v3 Admin API shape and stable `PUT` IDs; they
   have not been exercised against a running 3.21.0 container.
 - crAPI images follow upstream `${VERSION:-latest}`; `latest` can drift.
 - Resource limits use Compose `deploy.resources` with `--compatibility`, matching
   upstream crAPI guidance, but have not been validated on this host.
+

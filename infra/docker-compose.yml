@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # Local-only development stack: APISIX + crAPI + platform services.
 #
 # Usage (from the repository root, so the root .env is loaded):
@@ -37,8 +37,8 @@ x-backend-environment: &backend-environment
   CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
   LOG_CHANNEL: "${LOG_CHANNEL:-stderr}"
   DB_CONNECTION: mysql
-  DB_HOST: mysql
-  DB_PORT: "3306"
+  DB_HOST: "${DB_HOST:-host.docker.internal}"
+  DB_PORT: "${DB_PORT:-3306}"
   DB_DATABASE: "${MYSQL_DATABASE:-api_misuse_prevention}"
   DB_USERNAME: "${MYSQL_USER:-api_misuse}"
   DB_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}"
@@ -46,6 +46,7 @@ x-backend-environment: &backend-environment
   REDIS_HOST: redis
   REDIS_PORT: "6379"
   REDIS_URL: "redis://redis:6379/0"
+  REDIS_PREFIX: ""
   CACHE_STORE: redis
   QUEUE_CONNECTION: redis
   SESSION_DRIVER: "${SESSION_DRIVER:-array}"
@@ -59,19 +60,43 @@ services:
   # ---------------------------------------------------------------------------
   # Gateway
   # ---------------------------------------------------------------------------
+  etcd-data-init:
+    image: bitnamilegacy/etcd:3.5.11
+    user: "0:0"
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        mkdir -p /bitnami/etcd/data
+        # The pinned image runs the etcd daemon as UID/GID 1000 after setup.
+        chown -R 1000:1000 /bitnami/etcd
+        chmod 700 /bitnami/etcd/data
+    volumes:
+      - etcd-data:/bitnami/etcd
+    restart: "no"
+
   etcd:
     image: bitnamilegacy/etcd:3.5.11
     restart: unless-stopped
-    user: root
+    user: "0:0"
     environment:
       ETCD_ENABLE_V2: "true"
       ALLOW_NONE_AUTHENTICATION: "yes"
-      ETCD_ADVERTISE_CLIENT_URLS: "http://etcd:2379"
-      ETCD_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+      ETCD_CFG_NAME: "etcd"
+      ETCD_CFG_DATA_DIR: "/bitnami/etcd/data"
+      ETCD_CFG_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+      ETCD_CFG_ADVERTISE_CLIENT_URLS: "http://etcd:2379"
+      ETCD_CFG_LISTEN_PEER_URLS: "http://0.0.0.0:2380"
+      ETCD_CFG_INITIAL_ADVERTISE_PEER_URLS: "http://etcd:2380"
+      ETCD_CFG_INITIAL_CLUSTER: "etcd=http://etcd:2380"
+      ETCD_CFG_INITIAL_CLUSTER_STATE: "new"
+      ETCD_CFG_INITIAL_CLUSTER_TOKEN: "apisix-etcd"
+    depends_on:
+      etcd-data-init:
+        condition: service_completed_successfully
     volumes:
       - etcd-data:/bitnami/etcd
     healthcheck:
-      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/2379'"]
+      test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -100,6 +125,10 @@ services:
       timeout: 5s
       retries: 12
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 384M
     networks:
       - shared
 
@@ -107,6 +136,8 @@ services:
   # Platform data services
   # ---------------------------------------------------------------------------
   mysql:
+    profiles:
+      - docker-db
     image: mysql:8.4
     restart: unless-stopped
     command:
@@ -119,7 +150,7 @@ services:
       MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in .env}"
     ports:
       # Localhost only, for developer tooling. Remove this mapping if unused.
-      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+      - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
@@ -128,6 +159,10 @@ services:
       timeout: 5s
       retries: 12
       start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     networks:
       - shared
 
@@ -145,6 +180,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 64M
     networks:
       - shared
 
@@ -158,9 +197,11 @@ services:
     environment: *backend-environment
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    deploy:
+      resources:
+        limits:
+          memory: 384M
     depends_on:
-      mysql:
-        condition: service_healthy
       redis:
         condition: service_healthy
       apisix:
@@ -175,9 +216,11 @@ services:
     restart: unless-stopped
     command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
     environment: *backend-environment
+    deploy:
+      resources:
+        limits:
+          memory: 256M
     depends_on:
-      mysql:
-        condition: service_healthy
       redis:
         condition: service_healthy
       backend:
@@ -194,6 +237,10 @@ services:
     ports:
       # The Vue/Vite image listens on 5173 and proxies /api to backend:8000.
       - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+    deploy:
+      resources:
+        limits:
+          memory: 192M
     depends_on:
       backend:
         condition: service_started
@@ -208,11 +255,16 @@ services:
     restart: unless-stopped
     environment:
       REDIS_URL: "redis://redis:6379/0"
+      REDIS_PREFIX: ""
       # Full Laravel internal endpoint; worker sends X-INTERNAL-TOKEN.
       LARAVEL_INTERNAL_URL: "http://backend:8000/api/internal/worker/results"
       INTERNAL_TOKEN: "${INTERNAL_WORKER_TOKEN:?INTERNAL_WORKER_TOKEN must be set in .env}"
       SECURITY_RESULT_DELIVERY: "both"
       SECURITY_LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+    deploy:
+      resources:
+        limits:
+          memory: 192M
     depends_on:
       redis:
         condition: service_healthy
@@ -368,6 +420,8 @@ services:
       - shared
 
   crapi-chatbot:
+    profiles:
+      - chatbot
     image: crapi/crapi-chatbot:${VERSION:-latest}
     restart: unless-stopped
     environment:
@@ -482,6 +536,8 @@ services:
       - shared
 
   chromadb:
+    profiles:
+      - chatbot
     image: 'chromadb/chroma:latest'
     restart: unless-stopped
     environment:
@@ -548,3 +604,5 @@ volumes:
   mongodb-data:
   postgresql-data:
   chromadb-data:
+
+

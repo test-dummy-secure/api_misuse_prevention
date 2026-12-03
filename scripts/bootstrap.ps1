@@ -20,6 +20,12 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+$dockerBin = Join-Path $env:ProgramFiles "Docker\Docker\resources\bin"
+if ((Test-Path -LiteralPath (Join-Path $dockerBin "docker.exe")) -and
+    -not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    $env:Path = $dockerBin + [IO.Path]::PathSeparator + $env:Path
+}
+
 $ComposeFile = "infra/docker-compose.yml"
 $ComposeArgs = @("--env-file", $EnvFile, "-f", $ComposeFile, "--compatibility")
 
@@ -49,13 +55,58 @@ function Import-DotEnv {
     }
 }
 
+function Set-LocalEnvValue {
+    param(
+        [string]$Path,
+        [string]$Key,
+        [string]$Value
+    )
+
+    $contents = Get-Content -LiteralPath $Path -Raw
+    $pattern = "(?m)^" + [regex]::Escape($Key) + "=.*$"
+    if ([regex]::IsMatch($contents, $pattern)) {
+        $contents = [regex]::Replace($contents, $pattern, "$Key=$Value")
+    } else {
+        $contents = $contents.TrimEnd() + [Environment]::NewLine + "$Key=$Value" + [Environment]::NewLine
+    }
+
+    [System.IO.File]::WriteAllText((Resolve-Path -LiteralPath $Path).Path, $contents)
+    [Environment]::SetEnvironmentVariable($Key, $Value, "Process")
+}
+
+function New-RandomHex {
+    param([int]$ByteCount = 32)
+
+    $bytes = New-Object byte[] $ByteCount
+    $generator = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $generator.GetBytes($bytes)
+    } finally {
+        $generator.Dispose()
+    }
+
+    return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
+function New-Base64Key {
+    $bytes = New-Object byte[] 32
+    $generator = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $generator.GetBytes($bytes)
+    } finally {
+        $generator.Dispose()
+    }
+
+    return "base64:" + [Convert]::ToBase64String($bytes)
+}
+
 function Get-HttpCode {
     param(
         [string]$Url,
         [string]$ApiKey
     )
 
-    $curlArgs = @("-sS", "-o", "NUL", "-w", "%{http_code}", "--max-time", "5")
+    $curlArgs = @("-s", "-o", "NUL", "-w", "%{http_code}", "--max-time", "5")
     if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
         $curlArgs += @("-H", "X-API-KEY: $ApiKey")
     }
@@ -159,6 +210,36 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
 
 Import-DotEnv -Path $EnvFile
 
+$dbHost = if (-not [string]::IsNullOrWhiteSpace($env:DB_HOST)) { $env:DB_HOST } else { "host.docker.internal" }
+$dbPort = if (-not [string]::IsNullOrWhiteSpace($env:DB_PORT)) { [int]$env:DB_PORT } else { 3306 }
+if ($dbHost -eq "host.docker.internal" -and
+    -not (Test-NetConnection -ComputerName "127.0.0.1" -Port $dbPort -InformationLevel Quiet)) {
+    throw "MySQL is not listening on 127.0.0.1:$dbPort. Start MySQL in the XAMPP Control Panel, then rerun bootstrap."
+}
+
+$mysqlPassword = [Environment]::GetEnvironmentVariable("MYSQL_PASSWORD", "Process")
+if ([string]::IsNullOrWhiteSpace($mysqlPassword) -or $mysqlPassword -match 'replace-me|change-me') {
+    throw "Set MYSQL_PASSWORD in $EnvFile, then create the matching XAMPP MySQL user before running bootstrap."
+}
+
+$secretKeys = @(
+    "APISIX_ADMIN_KEY",
+    "APISIX_VIEWER_KEY",
+    "MYSQL_ROOT_PASSWORD",
+    "INTERNAL_WORKER_TOKEN"
+)
+foreach ($key in $secretKeys) {
+    $value = [Environment]::GetEnvironmentVariable($key, "Process")
+    if ([string]::IsNullOrWhiteSpace($value) -or $value -match 'replace-me|change-me') {
+        Set-LocalEnvValue -Path $EnvFile -Key $key -Value (New-RandomHex)
+    }
+}
+
+$appKey = [Environment]::GetEnvironmentVariable("APP_KEY", "Process")
+if ([string]::IsNullOrWhiteSpace($appKey)) {
+    Set-LocalEnvValue -Path $EnvFile -Key "APP_KEY" -Value (New-Base64Key)
+}
+
 $envText = Get-Content -LiteralPath $EnvFile -Raw
 if ($envText -match 'replace-me|change-me') {
     Write-Warning "$EnvFile still contains replace-me/change-me placeholders. Replace APISIX_*_KEY, DB passwords, and INTERNAL_WORKER_TOKEN."
@@ -187,13 +268,10 @@ $backendPort = if (-not [string]::IsNullOrWhiteSpace($env:BACKEND_PORT)) { $env:
 $frontendPort = if (-not [string]::IsNullOrWhiteSpace($env:FRONTEND_PORT)) { $env:FRONTEND_PORT } else { "5173" }
 $mailhogPort = if (-not [string]::IsNullOrWhiteSpace($env:MAILHOG_UI_PORT)) { $env:MAILHOG_UI_PORT } else { "8025" }
 
-if (-not (Wait-Container -Service "mysql" -TimeoutSeconds $WaitTimeout)) {
-    Stop-WithError "MySQL did not become ready"
-}
 if (-not (Wait-Container -Service "redis" -TimeoutSeconds $WaitTimeout)) {
     Stop-WithError "Redis did not become ready"
 }
-if (-not (Wait-Http -Label "APISIX Admin API" -Url "http://127.0.0.1:$adminPort/apisix/admin/routes?page=1&page_size=1" -Expect "200" -ApiKey $env:APISIX_ADMIN_KEY -TimeoutSeconds $WaitTimeout)) {
+if (-not (Wait-Http -Label "APISIX Admin API" -Url "http://127.0.0.1:$adminPort/apisix/admin/routes?page=1&page_size=10" -Expect "200" -ApiKey $env:APISIX_ADMIN_KEY -TimeoutSeconds $WaitTimeout)) {
     Stop-WithError "APISIX Admin API did not become ready"
 }
 if (-not (Wait-Http -Label "crAPI web health" -Url "http://127.0.0.1:$crapiPort/health" -Expect "200" -ApiKey "" -TimeoutSeconds $WaitTimeout)) {
@@ -212,9 +290,9 @@ catch {
 }
 
 Write-Host "==> Running database migrations"
-& docker compose @ComposeArgs exec -T backend php artisan migrate --force
+& docker compose @ComposeArgs exec -T backend php artisan migrate --seed --force
 if ($LASTEXITCODE -ne 0) {
-    Stop-WithError "php artisan migrate failed"
+    Stop-WithError "database migrations or seeders failed"
 }
 
 @"
