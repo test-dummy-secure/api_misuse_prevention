@@ -44,3 +44,10 @@ export async function generateProjectReport(projectId, payload) {
   const { data } = await api.post(`/projects/${projectId}/reports`, payload)
   return data
 }
+
+export async function downloadProjectReport(reportId) {
+  const response = await api.get(`/reports/${reportId}/download`, {
+    responseType: 'blob',
+  })
+  return response
+}

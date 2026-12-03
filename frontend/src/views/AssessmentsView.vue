@@ -14,6 +14,7 @@ import { listDiscoveredApis } from '../services/discoveredApis'
 import {
   cancelAssessmentRun,
   createAssessmentRun,
+  downloadProjectReport,
   generateProjectReport,
   getAssessmentRun,
   listAssessmentRuns,
@@ -104,7 +105,17 @@ async function exportReport(run) {
       assessment_run_id: run.id,
       format: 'json',
     })
-    window.open(report.download_url, '_blank', 'noopener')
+    const response = await downloadProjectReport(report.id)
+    const contentType = response.headers?.['content-type'] || (report.format === 'csv' ? 'text/csv' : 'application/json')
+    const blob = new Blob([response.data], { type: contentType })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `project-${run.project_id}-report-${report.id}.${report.format || 'json'}`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Report failed', detail: getErrorMessage(error), life: 6000 })
   }
