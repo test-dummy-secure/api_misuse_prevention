@@ -1,0 +1,550 @@
+# =============================================================================
+# Local-only development stack: APISIX + crAPI + platform services.
+#
+# Usage (from the repository root, so the root .env is loaded):
+#   docker compose --env-file .env -f infra/docker-compose.yml --compatibility up -d --build
+#
+# Relative paths in this file resolve against infra/ (the compose file's
+# directory), e.g. ../backend and ./apisix/config.yaml.
+#
+# Image tags recorded/verified 2026-12-03 against Docker Hub:
+#   mysql:8.4, redis:7-alpine, php:8.4-cli, node:22-alpine, python:3.12-slim.
+# APISIX/etcd/crAPI tags follow the current official upstream examples:
+#   apache/apisix:3.21.0-debian, bitnamilegacy/etcd:3.5.11, and the crAPI
+#   compose images pinned only by ${VERSION:-latest} upstream.
+#
+# Security posture: every published port is bound to 127.0.0.1. MySQL, Redis,
+# APISIX Admin API, etcd and the crAPI backends are never exposed publicly.
+# The shared network is external so the APISIX container can resolve crAPI
+# service names; create it first with scripts/create-network.sh (.ps1).
+# =============================================================================
+name: api-misuse-prevention
+
+x-backend-build: &backend-build
+  context: ../backend
+  dockerfile: Dockerfile
+
+x-backend-environment: &backend-environment
+  APP_NAME: "${APP_NAME:-API Misuse Prevention}"
+  APP_ENV: "${APP_ENV:-local}"
+  APP_DEBUG: "${APP_DEBUG:-true}"
+  APP_KEY: "${APP_KEY:-}"
+  APP_VERSION: "${APP_VERSION:-0.1.0}"
+  APP_URL: "${APP_URL:-http://127.0.0.1:8000}"
+  FRONTEND_URL: "${FRONTEND_URL:-http://127.0.0.1:5173}"
+  SANCTUM_STATEFUL_DOMAINS: "${SANCTUM_STATEFUL_DOMAINS:-127.0.0.1:5173,localhost:5173}"
+  SANCTUM_TOKEN_PREFIX: "${SANCTUM_TOKEN_PREFIX:-}"
+  CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
+  LOG_CHANNEL: "${LOG_CHANNEL:-stderr}"
+  DB_CONNECTION: mysql
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_DATABASE: "${MYSQL_DATABASE:-api_misuse_prevention}"
+  DB_USERNAME: "${MYSQL_USER:-api_misuse}"
+  DB_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}"
+  REDIS_CLIENT: predis
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_URL: "redis://redis:6379/0"
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: "${SESSION_DRIVER:-array}"
+  APISIX_ADMIN_URL: "http://apisix:9180"
+  # Discovery is read-only, so the backend receives the viewer key only.
+  APISIX_ADMIN_KEY: "${APISIX_VIEWER_KEY:?APISIX_VIEWER_KEY must be set in .env}"
+  APISIX_GATEWAY_URL: "http://apisix:9080"
+  INTERNAL_WORKER_TOKEN: "${INTERNAL_WORKER_TOKEN:?INTERNAL_WORKER_TOKEN must be set in .env}"
+
+services:
+  # ---------------------------------------------------------------------------
+  # Gateway
+  # ---------------------------------------------------------------------------
+  etcd:
+    image: bitnamilegacy/etcd:3.5.11
+    restart: unless-stopped
+    user: root
+    environment:
+      ETCD_ENABLE_V2: "true"
+      ALLOW_NONE_AUTHENTICATION: "yes"
+      ETCD_ADVERTISE_CLIENT_URLS: "http://etcd:2379"
+      ETCD_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+    volumes:
+      - etcd-data:/bitnami/etcd
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/2379'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - shared
+    # No host port: etcd is reachable only by containers on the shared network.
+
+  apisix:
+    image: apache/apisix:3.21.0-debian
+    restart: unless-stopped
+    depends_on:
+      etcd:
+        condition: service_healthy
+    environment:
+      APISIX_ADMIN_KEY: "${APISIX_ADMIN_KEY:?APISIX_ADMIN_KEY must be set in .env}"
+      APISIX_VIEWER_KEY: "${APISIX_VIEWER_KEY:?APISIX_VIEWER_KEY must be set in .env}"
+    volumes:
+      - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    ports:
+      - "127.0.0.1:${APISIX_GATEWAY_PORT:-9080}:9080"
+      - "127.0.0.1:${APISIX_ADMIN_PORT:-9180}:9180"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9080'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - shared
+
+  # ---------------------------------------------------------------------------
+  # Platform data services
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-api_misuse_prevention}"
+      MYSQL_USER: "${MYSQL_USER:-api_misuse}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in .env}"
+    ports:
+      # Localhost only, for developer tooling. Remove this mapping if unused.
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - shared
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    ports:
+      # Localhost only, for developer tooling. No auth: local dev only.
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - shared
+
+  # ---------------------------------------------------------------------------
+  # Application services (Dockerfiles are owned by their respective components)
+  # ---------------------------------------------------------------------------
+  backend:
+    build: *backend-build
+    image: api-misuse-prevention-backend:local
+    restart: unless-stopped
+    environment: *backend-environment
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      apisix:
+        condition: service_started
+    networks:
+      - shared
+
+  queue:
+    # Same image/build as backend, different process.
+    build: *backend-build
+    image: api-misuse-prevention-backend:local
+    restart: unless-stopped
+    command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
+    environment: *backend-environment
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    networks:
+      - shared
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    image: api-misuse-prevention-frontend:local
+    restart: unless-stopped
+    ports:
+      # The Vue/Vite image listens on 5173 and proxies /api to backend:8000.
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - shared
+
+  worker:
+    build:
+      context: ../security-worker
+      dockerfile: Dockerfile
+    image: api-misuse-prevention-security-worker:local
+    restart: unless-stopped
+    environment:
+      REDIS_URL: "redis://redis:6379/0"
+      # Full Laravel internal endpoint; worker sends X-INTERNAL-TOKEN.
+      LARAVEL_INTERNAL_URL: "http://backend:8000/api/internal/worker/results"
+      INTERNAL_TOKEN: "${INTERNAL_WORKER_TOKEN:?INTERNAL_WORKER_TOKEN must be set in .env}"
+      SECURITY_RESULT_DELIVERY: "both"
+      SECURITY_LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    networks:
+      shared:
+        aliases:
+          # Matches the backend's default WORKER_URL hostname. The worker is a
+          # Redis consumer today; the alias keeps future HTTP use resolvable.
+          - security-worker
+
+  # ---------------------------------------------------------------------------
+  # OWASP crAPI target stack (official service/environment definitions)
+  # ---------------------------------------------------------------------------
+  crapi-identity:
+    image: crapi/crapi-identity:${VERSION:-latest}
+    restart: unless-stopped
+    volumes:
+      - ./crapi/keys:/app/keys
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - DB_NAME=crapi
+      - DB_USER=admin
+      - DB_PASSWORD=crapisecretpassword
+      - DB_HOST=postgresdb
+      - DB_PORT=5432
+      - SERVER_PORT=${IDENTITY_SERVER_PORT:-8080}
+      - ENABLE_SHELL_INJECTION=${ENABLE_SHELL_INJECTION:-false}
+      - JWT_SECRET=crapi
+      - MAILHOG_HOST=mailhog
+      - MAILHOG_PORT=1025
+      - MAILHOG_DOMAIN=example.com
+      - SMTP_HOST=smtp.example.com
+      - SMTP_PORT=587
+      - SMTP_EMAIL=user@example.com
+      - SMTP_PASS=xxxxxxxxxxxxxx
+      - SMTP_FROM=no-reply@example.com
+      - SMTP_AUTH=true
+      - SMTP_STARTTLS=true
+      - JWT_EXPIRATION=604800000
+      - ENABLE_LOG4J=${ENABLE_LOG4J:-false}
+      - API_GATEWAY_URL=https://api.mypremiumdealership.com
+      - TLS_ENABLED=${TLS_ENABLED:-false}
+      - TLS_KEYSTORE_TYPE=PKCS12
+      - TLS_KEYSTORE=classpath:certs/server.p12
+      - TLS_KEYSTORE_PASSWORD=passw0rd
+      - TLS_KEY_PASSWORD=passw0rd
+      - TLS_KEY_ALIAS=identity
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      mailhog:
+        condition: service_healthy
+    healthcheck:
+      test: /app/health.sh
+      interval: 15s
+      timeout: 15s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: '0.8'
+          memory: 384M
+    networks:
+      - shared
+
+  crapi-community:
+    image: crapi/crapi-community:${VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - IDENTITY_SERVICE=crapi-identity:${IDENTITY_SERVER_PORT:-8080}
+      - DB_NAME=crapi
+      - DB_USER=admin
+      - DB_PASSWORD=crapisecretpassword
+      - DB_HOST=postgresdb
+      - DB_PORT=5432
+      - SERVER_PORT=${COMMUNITY_SERVER_PORT:-8087}
+      - MONGO_DB_HOST=mongodb
+      - MONGO_DB_PORT=27017
+      - MONGO_DB_USER=admin
+      - MONGO_DB_PASSWORD=crapisecretpassword
+      - MONGO_DB_NAME=crapi
+      - TLS_ENABLED=${TLS_ENABLED:-false}
+      - TLS_CERTIFICATE=certs/server.crt
+      - TLS_KEY=certs/server.key
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      crapi-identity:
+        condition: service_healthy
+    healthcheck:
+      test: /app/health.sh
+      interval: 15s
+      timeout: 15s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: '0.3'
+          memory: 192M
+    networks:
+      - shared
+
+  crapi-workshop:
+    image: crapi/crapi-workshop:${VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - IDENTITY_SERVICE=crapi-identity:${IDENTITY_SERVER_PORT:-8080}
+      - DB_NAME=crapi
+      - DB_USER=admin
+      - DB_PASSWORD=crapisecretpassword
+      - DB_HOST=postgresdb
+      - DB_PORT=5432
+      - SERVER_PORT=${WORKSHOP_SERVER_PORT:-8000}
+      - MONGO_DB_HOST=mongodb
+      - MONGO_DB_PORT=27017
+      - MONGO_DB_USER=admin
+      - MONGO_DB_PASSWORD=crapisecretpassword
+      - MONGO_DB_NAME=crapi
+      - SECRET_KEY=crapi
+      - API_GATEWAY_URL=https://api.mypremiumdealership.com
+      - TLS_ENABLED=${TLS_ENABLED:-false}
+      - TLS_CERTIFICATE=certs/server.crt
+      - TLS_KEY=certs/server.key
+      - FILES_LIMIT=1000
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      crapi-identity:
+        condition: service_healthy
+      crapi-community:
+        condition: service_healthy
+    healthcheck:
+      test: /app/health.sh
+      interval: 15s
+      timeout: 15s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: '0.3'
+          memory: 128M
+    networks:
+      - shared
+
+  crapi-chatbot:
+    image: crapi/crapi-chatbot:${VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      - TLS_ENABLED=${TLS_ENABLED:-false}
+      - SERVER_PORT=${CHATBOT_SERVER_PORT:-5002}
+      - WEB_SERVICE=crapi-web
+      - IDENTITY_SERVICE=crapi-identity:${IDENTITY_SERVER_PORT:-8080}
+      - DB_NAME=crapi
+      - DB_USER=admin
+      - DB_PASSWORD=crapisecretpassword
+      - DB_HOST=postgresdb
+      - DB_PORT=5432
+      - MONGO_DB_HOST=mongodb
+      - MONGO_DB_PORT=27017
+      - MONGO_DB_USER=admin
+      - MONGO_DB_PASSWORD=crapisecretpassword
+      - MONGO_DB_NAME=crapi
+      - API_USER=admin@example.com
+      - API_PASSWORD=Admin!123
+      - OPENAPI_SPEC=/app/resources/crapi-openapi-spec.json
+      - DEFAULT_MODEL=gpt-4o-mini
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      # - CHATBOT_OPENAI_API_KEY=
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      crapi-identity:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+    networks:
+      - shared
+
+  crapi-web:
+    image: crapi/crapi-web:${VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      # Direct localhost access for debugging; APISIX reaches this over the
+      # shared network as crapi-web:80.
+      - "127.0.0.1:${CRAPI_WEB_PORT:-8888}:80"
+    environment:
+      - COMMUNITY_SERVICE=crapi-community:${COMMUNITY_SERVER_PORT:-8087}
+      - IDENTITY_SERVICE=crapi-identity:${IDENTITY_SERVER_PORT:-8080}
+      - WORKSHOP_SERVICE=crapi-workshop:${WORKSHOP_SERVER_PORT:-8000}
+      - CHATBOT_SERVICE=crapi-chatbot:${CHATBOT_SERVER_PORT:-5002}
+      - MAILHOG_WEB_SERVICE=mailhog:8025
+      - TLS_ENABLED=${TLS_ENABLED:-false}
+    depends_on:
+      crapi-community:
+        condition: service_healthy
+      crapi-identity:
+        condition: service_healthy
+      crapi-workshop:
+        condition: service_healthy
+    healthcheck:
+      test: curl 0.0.0.0:80/health
+      interval: 15s
+      timeout: 15s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: '0.3'
+          memory: 128M
+    networks:
+      - shared
+
+  postgresdb:
+    image: 'postgres:14'
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=500"]
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: crapisecretpassword
+      POSTGRES_DB: crapi
+    volumes:
+      - postgresql-data:/var/lib/postgresql/data/
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready"]
+      interval: 15s
+      timeout: 15s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    networks:
+      - shared
+
+  mongodb:
+    image: 'mongo:4.4'
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: crapisecretpassword
+    volumes:
+      - mongodb-data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'db.runCommand(\"ping\").ok' | mongo mongodb:27017/test --quiet"]
+      interval: 15s
+      timeout: 15s
+      retries: 15
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.3'
+          memory: 128M
+    networks:
+      - shared
+
+  chromadb:
+    image: 'chromadb/chroma:latest'
+    restart: unless-stopped
+    environment:
+      IS_PERSISTENT: 'TRUE'
+    volumes:
+      - chromadb-data:/data
+    healthcheck:
+      test: ["CMD", "/bin/bash", "-c", "cat < /dev/null > /dev/tcp/localhost/8000"]
+      interval: 15s
+      timeout: 15s
+      retries: 15
+      start_period: 20s
+    networks:
+      - shared
+
+  mailhog:
+    image: crapi/mailhog:${VERSION:-latest}
+    restart: unless-stopped
+    user: root
+    environment:
+      MH_MONGO_URI: admin:crapisecretpassword@mongodb:27017
+      MH_STORAGE: mongodb
+    ports:
+      - "127.0.0.1:${MAILHOG_UI_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "8025"]
+      interval: 15s
+      timeout: 15s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          cpus: '0.3'
+          memory: 128M
+    networks:
+      - shared
+
+  api.mypremiumdealership.com:
+    image: crapi/gateway-service:${VERSION:-latest}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'printf \"GET / HTTP/1.1\\r\\n\\r\\n\" > /dev/tcp/127.0.0.1/443'"]
+      interval: 15s
+      timeout: 15s
+      retries: 15
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.1'
+          memory: 50M
+    networks:
+      - shared
+
+networks:
+  shared:
+    name: ${NETWORK_NAME:-api-discovery}
+    external: true
+
+volumes:
+  etcd-data:
+  mysql-data:
+  redis-data:
+  mongodb-data:
+  postgresql-data:
+  chromadb-data:

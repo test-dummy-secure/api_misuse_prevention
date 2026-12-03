@@ -1,0 +1,100 @@
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\SecurityTestDefinition;
+use Illuminate\Database\Seeder;
+
+class SecurityTestDefinitionSeeder extends Seeder
+{
+    public function run(): void
+    {
+        $definitions = [
+            [
+                'key' => 'BOLA_OBJECT_ACCESS',
+                'name' => 'Object-Level Authorization (BOLA/IDOR)',
+                'category' => 'authorization',
+                'description' => 'Check whether one identity can access another identity object by changing an object identifier.',
+                'owasp_refs' => ['API1:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'PUT', 'PATCH', 'DELETE'],
+                    'requires' => ['object_identifier'],
+                ],
+                'severity_default' => 'High',
+                'active' => true,
+            ],
+            [
+                'key' => 'BROKEN_AUTH_TOKEN_HANDLING',
+                'name' => 'Authentication Token Handling',
+                'category' => 'authentication',
+                'description' => 'Check missing, invalid, expired or tampered authentication token handling.',
+                'owasp_refs' => ['API2:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+                    'requires' => ['auth_context'],
+                ],
+                'severity_default' => 'Critical',
+                'active' => true,
+            ],
+            [
+                'key' => 'OBJECT_PROPERTY_EXPOSURE',
+                'name' => 'Excessive Object Property Exposure',
+                'category' => 'data_exposure',
+                'description' => 'Review responses for sensitive object properties that should not be exposed to the caller.',
+                'owasp_refs' => ['API3:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'POST', 'PUT', 'PATCH'],
+                    'requires' => ['response_body'],
+                ],
+                'severity_default' => 'High',
+                'active' => true,
+            ],
+            [
+                'key' => 'RATE_LIMIT_POLICY',
+                'name' => 'Unrestricted Resource Consumption',
+                'category' => 'rate_limiting',
+                'description' => 'Review gateway rate-limit policy and controlled low-volume behavior against configured limits.',
+                'owasp_refs' => ['API4:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+                    'requires' => ['rate_limit_policy'],
+                ],
+                'severity_default' => 'Medium',
+                'active' => true,
+            ],
+            [
+                'key' => 'BFLA_FUNCTION_ACCESS',
+                'name' => 'Function-Level Authorization (BFLA)',
+                'category' => 'authorization',
+                'description' => 'Check whether lower-privileged identities can invoke privileged functions.',
+                'owasp_refs' => ['API5:2023'],
+                'applicability' => [
+                    'methods' => ['POST', 'PUT', 'PATCH', 'DELETE'],
+                    'requires' => ['role_context'],
+                ],
+                'severity_default' => 'High',
+                'active' => true,
+            ],
+            [
+                'key' => 'SECURITY_CONFIG_REVIEW',
+                'name' => 'Gateway Security Configuration Review',
+                'category' => 'configuration',
+                'description' => 'Review gateway metadata for HTTPS, CORS, authentication and rate-limit policy weaknesses.',
+                'owasp_refs' => ['API8:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+                    'requires' => ['gateway_metadata'],
+                ],
+                'severity_default' => 'Medium',
+                'active' => true,
+            ],
+        ];
+
+        foreach ($definitions as $definition) {
+            SecurityTestDefinition::updateOrCreate(
+                ['key' => $definition['key']],
+                $definition
+            );
+        }
+    }
+}

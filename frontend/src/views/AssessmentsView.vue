@@ -1,0 +1,182 @@
+<script setup>
+import { onMounted, ref } from 'vue'
+import Button from 'primevue/button'
+import Card from 'primevue/card'
+import Dropdown from 'primevue/dropdown'
+import InputNumber from 'primevue/inputnumber'
+import MultiSelect from 'primevue/multiselect'
+import Checkbox from 'primevue/checkbox'
+import Message from 'primevue/message'
+import Tag from 'primevue/tag'
+import { useToast } from 'primevue/usetoast'
+import { listProjects, listEnvironments } from '../services/projects'
+import { listDiscoveredApis } from '../services/discoveredApis'
+import {
+  cancelAssessmentRun,
+  createAssessmentRun,
+  generateProjectReport,
+  getAssessmentRun,
+  listAssessmentRuns,
+  retryAssessmentRun,
+  startAssessmentRun,
+} from '../services/assessments'
+import { getErrorMessage } from '../services/helpers'
+
+const toast = useToast()
+const runs = ref([])
+const projects = ref([])
+const environments = ref([])
+const apis = ref([])
+const loading = ref(false)
+const projectId = ref(null)
+const environmentId = ref(null)
+const apiIds = ref([])
+const approved = ref(false)
+const allowHttp = ref(false)
+const maxRequests = ref(20)
+const rateLimit = ref(2)
+
+async function loadProjects() {
+  projects.value = await listProjects()
+}
+
+async function loadRuns() {
+  const data = await listAssessmentRuns()
+  runs.value = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+}
+
+async function projectChanged() {
+  environmentId.value = null
+  apiIds.value = []
+  environments.value = projectId.value ? await listEnvironments(projectId.value) : []
+  if (projectId.value) {
+    const data = await listDiscoveredApis({ project_id: projectId.value, per_page: 100 })
+    apis.value = data.items
+  } else {
+    apis.value = []
+  }
+}
+
+async function createRun() {
+  if (!projectId.value || apiIds.value.length === 0) return
+  loading.value = true
+  try {
+    const run = await createAssessmentRun({
+      project_id: projectId.value,
+      environment_id: environmentId.value,
+      api_ids: apiIds.value,
+      approved: approved.value,
+      allow_http: allowHttp.value,
+      max_requests: maxRequests.value,
+      rate_limit_per_second: rateLimit.value,
+    })
+    await loadRuns()
+    toast.add({ severity: 'success', summary: 'Assessment created', detail: `Run #${run.id} is ready.`, life: 4000 })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Create failed', detail: getErrorMessage(error), life: 6000 })
+  } finally {
+    loading.value = false
+  }
+}
+
+async function startRun(run) {
+  try {
+    await startAssessmentRun(run.id)
+    await loadRuns()
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Start failed', detail: getErrorMessage(error), life: 6000 })
+  }
+}
+
+async function cancelRun(run) {
+  await cancelAssessmentRun(run.id)
+  await loadRuns()
+}
+
+async function retryRun(run) {
+  await retryAssessmentRun(run.id)
+  await loadRuns()
+}
+
+async function exportReport(run) {
+  try {
+    const report = await generateProjectReport(run.project_id, {
+      assessment_run_id: run.id,
+      format: 'json',
+    })
+    window.open(report.download_url, '_blank', 'noopener')
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Report failed', detail: getErrorMessage(error), life: 6000 })
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([loadProjects(), loadRuns()])
+})
+</script>
+
+<template>
+  <div class="space-y-6">
+    <Card>
+      <template #title>Create assessment</template>
+      <template #content>
+        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div>
+            <label class="field-label">Project</label>
+            <Dropdown v-model="projectId" :options="projects" option-label="name" option-value="id" class="w-full" placeholder="Select project" @change="projectChanged" />
+          </div>
+          <div>
+            <label class="field-label">Environment</label>
+            <Dropdown v-model="environmentId" :options="environments" option-label="name" option-value="id" class="w-full" placeholder="Select environment" :disabled="!projectId" />
+          </div>
+          <div>
+            <label class="field-label">APIs</label>
+            <MultiSelect v-model="apiIds" :options="apis" option-label="name" option-value="id" class="w-full" placeholder="Select APIs" :disabled="!projectId" />
+          </div>
+          <div class="flex items-end gap-3 pb-2">
+            <Checkbox v-model="approved" :binary="true" input-id="approved" />
+            <label for="approved" class="text-sm">I explicitly authorize active testing</label>
+          </div>
+        </div>
+        <div class="mt-4 grid gap-4 sm:grid-cols-3">
+          <div>
+            <label class="field-label">Max requests</label>
+            <InputNumber v-model="maxRequests" :min="1" :max="500" class="w-full" />
+          </div>
+          <div>
+            <label class="field-label">Requests / second</label>
+            <InputNumber v-model="rateLimit" :min="0.1" :max="100" :step="0.5" mode="decimal" class="w-full" />
+          </div>
+          <div class="flex items-end gap-3 pb-2">
+            <Checkbox v-model="allowHttp" :binary="true" input-id="allow-http" />
+            <label for="allow-http" class="text-sm">Allow plain HTTP (local only)</label>
+          </div>
+        </div>
+        <Message v-if="approved" severity="warn" class="mt-4">Only explicitly allowed hosts and read-only HTTP methods will be executed.</Message>
+        <Button label="Create run" icon="pi pi-plus" class="mt-4" :loading="loading" :disabled="!projectId || apiIds.length === 0" @click="createRun" />
+      </template>
+    </Card>
+
+    <Card>
+      <template #title>Assessment history</template>
+      <template #content>
+        <div v-if="runs.length === 0" class="text-sm text-slate-500">No assessments have been created.</div>
+        <div v-for="run in runs" :key="run.id" class="flex flex-col gap-3 border-b py-4 last:border-0 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div class="flex items-center gap-2">
+              <strong>Assessment #{{ run.id }}</strong>
+              <Tag :value="run.status" :severity="run.status === 'completed' ? 'success' : run.status === 'cancelled' ? 'danger' : 'info'" />
+            </div>
+            <p class="mt-1 text-xs text-slate-500">{{ run.created_at || 'Recently created' }}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <Button v-if="run.status === 'pending'" label="Start" size="small" @click="startRun(run)" />
+            <Button v-if="run.status === 'running'" label="Cancel" size="small" severity="danger" outlined @click="cancelRun(run)" />
+            <Button v-if="['failed', 'cancelled', 'completed'].includes(run.status)" label="Retry" size="small" severity="secondary" outlined @click="retryRun(run)" />
+            <Button label="JSON report" size="small" severity="secondary" outlined @click="exportReport(run)" />
+          </div>
+        </div>
+      </template>
+    </Card>
+  </div>
+</template>

@@ -1,0 +1,6 @@
+# Pinned from PyPI metadata on 2026-12-03.
+# These versions were NOT installed or runtime-tested in this workspace.
+httpx==0.29.0
+redis==8.2.0
+pydantic==2.14.4
+python-dotenv==1.2.4

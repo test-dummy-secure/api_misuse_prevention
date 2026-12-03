@@ -1,0 +1,864 @@
+<script setup>
+import { onMounted, reactive, ref, watch } from 'vue'
+import Button from 'primevue/button'
+import Column from 'primevue/column'
+import DataTable from 'primevue/datatable'
+import Dialog from 'primevue/dialog'
+import InputText from 'primevue/inputtext'
+import Message from 'primevue/message'
+import Password from 'primevue/password'
+import ProgressSpinner from 'primevue/progressspinner'
+import Select from 'primevue/select'
+import Tag from 'primevue/tag'
+import { useConfirm } from 'primevue/useconfirm'
+import { useToast } from 'primevue/usetoast'
+import {
+  createGatewayConnection,
+  deleteGatewayConnection,
+  listGatewayConnections,
+  listSyncRuns,
+  syncGatewayConnection,
+  testGatewayConnection,
+} from '../services/gateways'
+import { listEnvironments, listProjects } from '../services/projects'
+import {
+  formatDateTime,
+  getErrorMessage,
+  prettyJson,
+  redactSensitive,
+  safeDisplayUrl,
+  statusSeverity,
+  titleCase,
+} from '../services/helpers'
+
+const toast = useToast()
+const confirm = useConfirm()
+
+const connections = ref([])
+const loading = ref(true)
+const error = ref('')
+
+const projects = ref([])
+const projectsLoading = ref(false)
+
+const createVisible = ref(false)
+const creating = ref(false)
+const createError = ref('')
+const formEnvironments = ref([])
+const formEnvironmentsLoading = ref(false)
+const environmentNames = reactive({})
+
+const form = reactive({
+  name: '',
+  type: 'apisix',
+  management_url: '',
+  auth_type: 'api_key',
+  api_key: '',
+  project_id: null,
+  environment_id: null,
+})
+
+const testingId = ref(null)
+const syncingId = ref(null)
+const lastSyncResult = ref(null)
+
+const historyVisible = ref(false)
+const historyConnection = ref(null)
+const syncRuns = ref([])
+const historyLoading = ref(false)
+const historyError = ref('')
+
+const gatewayTypeOptions = [{ label: 'Apache APISIX', value: 'apisix' }]
+const authTypeOptions = [{ label: 'API key (X-API-KEY)', value: 'api_key' }]
+
+watch(createVisible, (visible) => {
+  if (!visible) {
+    form.api_key = ''
+    createError.value = ''
+  }
+})
+
+watch(
+  () => form.project_id,
+  async (projectId) => {
+    createError.value = ''
+    form.environment_id = null
+    formEnvironments.value = []
+
+    if (!projectId) return
+
+    formEnvironmentsLoading.value = true
+    try {
+      formEnvironments.value = await listEnvironments(projectId)
+    } catch (requestError) {
+      createError.value = getErrorMessage(
+        requestError,
+        'Unable to load environments for the selected project.',
+      )
+    } finally {
+      formEnvironmentsLoading.value = false
+    }
+  },
+)
+
+function projectLabel(row) {
+  if (row.project?.name || row.project_name) {
+    return row.project?.name || row.project_name
+  }
+  const project = projects.value.find((item) => String(item.id) === String(row.project_id))
+  if (project) return project.name
+  if (row.project_id) return `Project #${row.project_id}`
+  return '—'
+}
+
+function environmentLabel(row) {
+  if (row.environment?.name || row.environment_name) {
+    return row.environment?.name || row.environment_name
+  }
+  if (row.environment_id && environmentNames[row.environment_id]) {
+    return environmentNames[row.environment_id]
+  }
+  if (row.environment_id) return `Environment #${row.environment_id}`
+  return '—'
+}
+
+async function loadEnvironmentLabels(rows) {
+  const projectIds = [
+    ...new Set(rows.map((row) => row.project_id).filter((id) => id !== null && id !== undefined)),
+  ]
+
+  await Promise.allSettled(
+    projectIds.map(async (projectId) => {
+      const environments = await listEnvironments(projectId)
+      environments.forEach((environment) => {
+        environmentNames[environment.id] = environment.name
+      })
+    }),
+  )
+}
+
+async function loadConnections() {
+  loading.value = true
+  error.value = ''
+  try {
+    connections.value = await listGatewayConnections()
+    void loadEnvironmentLabels(connections.value)
+  } catch (requestError) {
+    error.value = getErrorMessage(requestError, 'Unable to load gateway connections.')
+    toast.add({
+      severity: 'error',
+      summary: 'Gateway connections unavailable',
+      detail: error.value,
+      life: 6000,
+    })
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadProjects() {
+  projectsLoading.value = true
+  try {
+    projects.value = await listProjects()
+  } catch (requestError) {
+    toast.add({
+      severity: 'error',
+      summary: 'Projects unavailable',
+      detail: getErrorMessage(requestError, 'Unable to load projects for gateway setup.'),
+      life: 6000,
+    })
+  } finally {
+    projectsLoading.value = false
+  }
+}
+
+function openCreateDialog() {
+  form.name = ''
+  form.type = 'apisix'
+  form.management_url = ''
+  form.auth_type = 'api_key'
+  form.api_key = ''
+  form.project_id = null
+  form.environment_id = null
+  formEnvironments.value = []
+  createError.value = ''
+  createVisible.value = true
+}
+
+async function submitConnection() {
+  createError.value = ''
+
+  if (!form.name.trim()) {
+    createError.value = 'Connection name is required.'
+    return
+  }
+  if (!form.management_url.trim()) {
+    createError.value = 'Management URL is required.'
+    return
+  }
+  if (!form.project_id) {
+    createError.value = 'Select a project.'
+    return
+  }
+  if (!form.environment_id) {
+    createError.value = 'Select an environment.'
+    return
+  }
+  if (!form.api_key.trim()) {
+    createError.value = 'API key is required for APISIX Admin API authentication.'
+    return
+  }
+
+  creating.value = true
+  try {
+    await createGatewayConnection({
+      name: form.name.trim(),
+      type: form.type,
+      management_url: form.management_url.trim(),
+      auth_type: form.auth_type,
+      api_key: form.api_key,
+      project_id: form.project_id,
+      environment_id: form.environment_id,
+    })
+
+    createVisible.value = false
+    form.api_key = ''
+    toast.add({
+      severity: 'success',
+      summary: 'Gateway connection created',
+      detail: 'Test the connection before starting discovery.',
+      life: 4000,
+    })
+    await loadConnections()
+  } catch (requestError) {
+    createError.value = getErrorMessage(requestError, 'Gateway connection could not be created.')
+    toast.add({
+      severity: 'error',
+      summary: 'Create connection failed',
+      detail: createError.value,
+      life: 7000,
+    })
+  } finally {
+    creating.value = false
+  }
+}
+
+function connectionError(row) {
+  const value = row.last_error ?? row.last_test_error ?? row.error_message ?? row.error
+  if (!value) return ''
+  return typeof value === 'string' ? value : prettyJson(redactSensitive(value))
+}
+
+function displayManagementUrl(row) {
+  return safeDisplayUrl(row.management_url) || '—'
+}
+
+async function handleTest(connection) {
+  testingId.value = connection.id
+  try {
+    const result = await testGatewayConnection(connection.id)
+    const status = String(result?.status || '').toLowerCase()
+    const failed =
+      result?.success === false || ['failed', 'error', 'unreachable'].includes(status)
+    const detail =
+      result?.message ||
+      result?.error?.message ||
+      (typeof result?.error === 'string' ? result.error : '') ||
+      (result?.status
+        ? `Connection status: ${titleCase(result.status)}`
+        : 'The backend accepted the test request but returned no status message.')
+
+    toast.add({
+      severity: failed ? 'error' : 'success',
+      summary: failed ? 'Connection test failed' : 'Connection test completed',
+      detail,
+      life: failed ? 8000 : 4500,
+    })
+    await loadConnections()
+  } catch (requestError) {
+    toast.add({
+      severity: 'error',
+      summary: 'Connection test failed',
+      detail: getErrorMessage(requestError, 'The backend could not test this connection.'),
+      life: 8000,
+    })
+  } finally {
+    testingId.value = null
+  }
+}
+
+function syncToastSeverity(status) {
+  const severity = statusSeverity(status)
+  if (severity === 'danger') return 'error'
+  if (severity === 'warn') return 'warn'
+  if (severity === 'info') return 'info'
+  return 'success'
+}
+
+async function handleSync(connection) {
+  syncingId.value = connection.id
+  try {
+    const result = await syncGatewayConnection(connection.id)
+    lastSyncResult.value = {
+      connectionId: connection.id,
+      connectionName: connection.name,
+      ...result,
+    }
+
+    const severity = syncToastSeverity(result?.status)
+    toast.add({
+      severity,
+      summary: severity === 'error' ? 'Discovery sync failed' : 'Discovery sync requested',
+      detail: `Status: ${titleCase(result?.status || 'unknown')} · Sync run ID: ${
+        result?.sync_run_id ?? '—'
+      }`,
+      life: severity === 'error' ? 8000 : 6000,
+    })
+
+    await loadConnections()
+    if (historyVisible.value && historyConnection.value?.id === connection.id) {
+      await loadSyncRuns()
+    }
+  } catch (requestError) {
+    toast.add({
+      severity: 'error',
+      summary: 'Sync failed',
+      detail: getErrorMessage(requestError, 'The discovery sync could not be started.'),
+      life: 8000,
+    })
+  } finally {
+    syncingId.value = null
+  }
+}
+
+async function openHistory(connection) {
+  historyConnection.value = connection
+  historyVisible.value = true
+  syncRuns.value = []
+  historyError.value = ''
+  await loadSyncRuns()
+}
+
+async function loadSyncRuns() {
+  if (!historyConnection.value) return
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    syncRuns.value = await listSyncRuns(historyConnection.value.id)
+  } catch (requestError) {
+    historyError.value = getErrorMessage(requestError, 'Unable to load sync history.')
+    toast.add({
+      severity: 'error',
+      summary: 'Sync history unavailable',
+      detail: historyError.value,
+      life: 6000,
+    })
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function confirmConnectionDelete(connection) {
+  confirm.require({
+    header: 'Delete gateway connection',
+    message: `Delete "${connection.name}"? Discovery history linked to this connection may prevent deletion.`,
+    icon: 'pi pi-exclamation-triangle',
+    rejectProps: { label: 'Cancel', severity: 'secondary', outlined: true },
+    acceptProps: { label: 'Delete connection', severity: 'danger' },
+    accept: async () => {
+      try {
+        await deleteGatewayConnection(connection.id)
+        toast.add({
+          severity: 'success',
+          summary: 'Gateway connection deleted',
+          detail: connection.name,
+          life: 3000,
+        })
+        if (historyConnection.value?.id === connection.id) {
+          historyVisible.value = false
+        }
+        await loadConnections()
+      } catch (requestError) {
+        toast.add({
+          severity: 'error',
+          summary: 'Delete failed',
+          detail: getErrorMessage(requestError, 'Gateway connection could not be deleted.'),
+          life: 7000,
+        })
+      }
+    },
+  })
+}
+
+function statsPreview(row) {
+  const stats = row.stats_json ?? row.stats
+  if (!stats) return '—'
+  if (typeof stats === 'string') return stats
+  if (typeof stats === 'object') {
+    const parts = Object.entries(stats).map(([key, value]) => {
+      const rendered = value && typeof value === 'object' ? JSON.stringify(value) : String(value)
+      return `${titleCase(key)}: ${rendered}`
+    })
+    return parts.length ? parts.join(' · ') : '—'
+  }
+  return String(stats)
+}
+
+function errorPreview(row) {
+  const value = row.error_json ?? row.error ?? row.error_message
+  if (!value) return ''
+  if (typeof value === 'string') return value
+  return prettyJson(redactSensitive(value))
+}
+
+onMounted(async () => {
+  await Promise.allSettled([loadConnections(), loadProjects()])
+})
+</script>
+
+<template>
+  <div class="space-y-6">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <h2 class="page-heading">Gateway Connections</h2>
+        <p class="page-subheading">
+          Configure read-only APISIX Admin API access, validate connectivity and run discovery.
+        </p>
+      </div>
+      <div class="flex gap-2">
+        <Button
+          label="Refresh"
+          icon="pi pi-refresh"
+          severity="secondary"
+          outlined
+          :loading="loading"
+          @click="loadConnections"
+        />
+        <Button label="New connection" icon="pi pi-plus" @click="openCreateDialog" />
+      </div>
+    </div>
+
+    <Message v-if="error" severity="error" :closable="false">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <span>{{ error }}</span>
+        <Button
+          label="Try again"
+          icon="pi pi-refresh"
+          size="small"
+          severity="danger"
+          text
+          @click="loadConnections"
+        />
+      </div>
+    </Message>
+
+    <Message v-if="lastSyncResult" severity="info" :closable="false">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <span>
+            Sync request for
+            <span class="font-semibold">{{ lastSyncResult.connectionName }}</span>
+          </span>
+          <Tag
+            :value="titleCase(lastSyncResult.status || 'unknown')"
+            :severity="statusSeverity(lastSyncResult.status)"
+          />
+          <span class="text-slate-500 dark:text-slate-400">
+            Sync run ID: <code class="font-mono">{{ lastSyncResult.sync_run_id ?? '—' }}</code>
+          </span>
+        </div>
+        <Button
+          icon="pi pi-times"
+          size="small"
+          text
+          severity="secondary"
+          aria-label="Dismiss sync result"
+          @click="lastSyncResult = null"
+        />
+      </div>
+    </Message>
+
+    <section class="surface-card overflow-hidden">
+      <DataTable
+        :value="connections"
+        data-key="id"
+        size="small"
+        striped-rows
+        :loading="loading"
+        scrollable
+      >
+        <Column header="Connection">
+          <template #body="{ data }">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="font-medium text-slate-900 dark:text-white">{{ data.name }}</p>
+                <Tag :value="String(data.type || 'unknown').toUpperCase()" severity="secondary" />
+              </div>
+              <p
+                class="mt-0.5 max-w-[22rem] truncate font-mono text-xs text-slate-500 dark:text-slate-400"
+                :title="displayManagementUrl(data)"
+              >
+                {{ displayManagementUrl(data) }}
+              </p>
+              <p
+                v-if="connectionError(data)"
+                class="mt-1 max-w-[22rem] truncate text-xs text-red-600 dark:text-red-400"
+                :title="connectionError(data)"
+              >
+                {{ connectionError(data) }}
+              </p>
+            </div>
+          </template>
+        </Column>
+        <Column header="Project / Environment" style="min-width: 12rem">
+          <template #body="{ data }">
+            <p class="text-sm text-slate-700 dark:text-slate-200">{{ projectLabel(data) }}</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400">{{ environmentLabel(data) }}</p>
+          </template>
+        </Column>
+        <Column header="Status" style="width: 8.5rem">
+          <template #body="{ data }">
+            <Tag
+              :value="titleCase(data.status || 'unknown')"
+              :severity="statusSeverity(data.status)"
+            />
+          </template>
+        </Column>
+        <Column header="Last sync" style="width: 11rem">
+          <template #body="{ data }">
+            <span class="text-sm text-slate-600 dark:text-slate-300">
+              {{ formatDateTime(data.last_sync_at) }}
+            </span>
+          </template>
+        </Column>
+        <Column header="Actions" style="min-width: 18rem">
+          <template #body="{ data }">
+            <div class="table-actions">
+              <Button
+                label="Test"
+                icon="pi pi-bolt"
+                size="small"
+                severity="secondary"
+                outlined
+                :loading="testingId === data.id"
+                :disabled="testingId === data.id || syncingId === data.id"
+                @click="handleTest(data)"
+              />
+              <Button
+                label="Sync"
+                icon="pi pi-sync"
+                size="small"
+                :loading="syncingId === data.id"
+                :disabled="testingId === data.id || syncingId === data.id"
+                @click="handleSync(data)"
+              />
+              <Button
+                label="History"
+                icon="pi pi-history"
+                size="small"
+                severity="secondary"
+                text
+                @click="openHistory(data)"
+              />
+              <Button
+                icon="pi pi-trash"
+                size="small"
+                severity="danger"
+                text
+                aria-label="Delete gateway connection"
+                @click="confirmConnectionDelete(data)"
+              />
+            </div>
+          </template>
+        </Column>
+
+        <template #empty>
+          <div class="empty-state">
+            <div class="empty-state-icon">
+              <i class="pi pi-link"></i>
+            </div>
+            <p class="text-sm font-medium text-slate-700 dark:text-slate-200">
+              No gateway connections
+            </p>
+            <p class="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
+              Add an APISIX Admin API connection to discover routes and services. The API key is
+              stored by the backend and is never returned to this page.
+            </p>
+            <Button
+              label="Add gateway connection"
+              icon="pi pi-plus"
+              class="mt-5"
+              @click="openCreateDialog"
+            />
+          </div>
+        </template>
+      </DataTable>
+    </section>
+
+    <Dialog
+      v-model:visible="createVisible"
+      modal
+      header="New gateway connection"
+      :style="{ width: '38rem' }"
+      :breakpoints="{ '768px': '95vw' }"
+      :draggable="false"
+    >
+      <Message v-if="createError" severity="error" :closable="false" class="mb-4">
+        {{ createError }}
+      </Message>
+
+      <Message
+        v-if="!projectsLoading && projects.length === 0"
+        severity="warn"
+        :closable="false"
+        class="mb-4"
+      >
+        Create a project with at least one environment before adding a gateway connection.
+      </Message>
+
+      <form class="space-y-4" @submit.prevent="submitConnection">
+        <div>
+          <label for="connection-name" class="field-label">Connection name</label>
+          <InputText
+            id="connection-name"
+            v-model="form.name"
+            class="w-full"
+            placeholder="e.g. Production APISIX"
+            :disabled="creating"
+          />
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="gateway-type" class="field-label">Gateway type</label>
+            <Select
+              v-model="form.type"
+              input-id="gateway-type"
+              :options="gatewayTypeOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
+              :disabled="creating"
+            />
+          </div>
+          <div>
+            <label for="auth-type" class="field-label">Authentication type</label>
+            <Select
+              v-model="form.auth_type"
+              input-id="auth-type"
+              :options="authTypeOptions"
+              option-label="label"
+              option-value="value"
+              class="w-full"
+              :disabled="creating"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label for="management-url" class="field-label">Management URL</label>
+          <InputText
+            id="management-url"
+            v-model="form.management_url"
+            class="w-full font-mono"
+            placeholder="http://apisix-admin:9180"
+            :disabled="creating"
+          />
+          <p class="field-hint">Read-only APISIX Admin API base URL. No gateway traffic is proxied.</p>
+        </div>
+
+        <div>
+          <label for="api-key" class="field-label">API key</label>
+          <Password
+            v-model="form.api_key"
+            input-id="api-key"
+            :feedback="false"
+            toggle-mask
+            autocomplete="new-password"
+            placeholder="X-API-KEY value"
+            class="w-full"
+            input-class="w-full"
+            :disabled="creating"
+          />
+          <p class="field-hint">
+            Sent once to the backend and stored encrypted. It is never displayed after save.
+          </p>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="connection-project" class="field-label">Project</label>
+            <Select
+              v-model="form.project_id"
+              input-id="connection-project"
+              :options="projects"
+              option-label="name"
+              option-value="id"
+              placeholder="Select project"
+              filter
+              class="w-full"
+              :loading="projectsLoading"
+              :disabled="creating || projectsLoading"
+            />
+          </div>
+          <div>
+            <label for="connection-environment" class="field-label">Environment</label>
+            <Select
+              v-model="form.environment_id"
+              input-id="connection-environment"
+              :options="formEnvironments"
+              option-label="name"
+              option-value="id"
+              :placeholder="form.project_id ? 'Select environment' : 'Select a project first'"
+              class="w-full"
+              :loading="formEnvironmentsLoading"
+              :disabled="creating || !form.project_id || formEnvironmentsLoading"
+            />
+          </div>
+        </div>
+        <p v-if="form.project_id && !formEnvironmentsLoading && formEnvironments.length === 0" class="field-hint">
+          This project has no environments. Add one from the Projects page first.
+        </p>
+      </form>
+
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <Button
+            label="Cancel"
+            severity="secondary"
+            outlined
+            :disabled="creating"
+            @click="createVisible = false"
+          />
+          <Button
+            label="Create connection"
+            icon="pi pi-plus"
+            :loading="creating"
+            :disabled="creating"
+            @click="submitConnection"
+          />
+        </div>
+      </template>
+    </Dialog>
+
+    <Dialog
+      v-model:visible="historyVisible"
+      modal
+      :header="historyConnection ? `Sync history · ${historyConnection.name}` : 'Sync history'"
+      :style="{ width: '68rem', maxWidth: '96vw' }"
+      :breakpoints="{ '768px': '96vw' }"
+      :draggable="false"
+    >
+      <div class="space-y-4">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <p class="text-sm text-slate-500 dark:text-slate-400">
+            Discovery sync runs returned by the backend for this connection.
+          </p>
+          <Button
+            label="Refresh history"
+            icon="pi pi-refresh"
+            size="small"
+            severity="secondary"
+            outlined
+            :loading="historyLoading"
+            @click="loadSyncRuns"
+          />
+        </div>
+
+        <Message v-if="historyError" severity="error" :closable="false">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <span>{{ historyError }}</span>
+            <Button
+              label="Retry"
+              icon="pi pi-refresh"
+              size="small"
+              severity="danger"
+              text
+              @click="loadSyncRuns"
+            />
+          </div>
+        </Message>
+
+        <div v-if="historyLoading && !syncRuns.length" class="flex items-center justify-center py-12">
+          <ProgressSpinner style="width: 34px; height: 34px" stroke-width="4" />
+        </div>
+
+        <DataTable
+          v-else
+          :value="syncRuns"
+          data-key="id"
+          size="small"
+          striped-rows
+          :loading="historyLoading"
+          scrollable
+        >
+          <Column header="Run" style="width: 7rem">
+            <template #body="{ data }">
+              <span class="font-mono text-xs text-slate-600 dark:text-slate-300">
+                #{{ data.sync_run_id ?? data.id ?? '—' }}
+              </span>
+            </template>
+          </Column>
+          <Column header="Status" style="width: 8.5rem">
+            <template #body="{ data }">
+              <Tag
+                :value="titleCase(data.status || 'unknown')"
+                :severity="statusSeverity(data.status)"
+              />
+            </template>
+          </Column>
+          <Column header="Started" style="width: 11rem">
+            <template #body="{ data }">
+              <span class="text-sm text-slate-600 dark:text-slate-300">
+                {{ formatDateTime(data.started_at || data.created_at) }}
+              </span>
+            </template>
+          </Column>
+          <Column header="Completed" style="width: 11rem">
+            <template #body="{ data }">
+              <span class="text-sm text-slate-600 dark:text-slate-300">
+                {{ formatDateTime(data.completed_at) }}
+              </span>
+            </template>
+          </Column>
+          <Column header="Stats">
+            <template #body="{ data }">
+              <p
+                class="max-w-[18rem] truncate text-xs text-slate-600 dark:text-slate-300"
+                :title="statsPreview(data)"
+              >
+                {{ statsPreview(data) }}
+              </p>
+            </template>
+          </Column>
+          <Column header="Error">
+            <template #body="{ data }">
+              <p
+                v-if="errorPreview(data)"
+                class="max-w-[16rem] truncate text-xs text-red-600 dark:text-red-400"
+                :title="errorPreview(data)"
+              >
+                {{ errorPreview(data) }}
+              </p>
+              <span v-else class="text-xs text-slate-400 dark:text-slate-500">—</span>
+            </template>
+          </Column>
+
+          <template #empty>
+            <div class="empty-state !py-8">
+              <div class="empty-state-icon">
+                <i class="pi pi-history"></i>
+              </div>
+              <p class="text-sm font-medium text-slate-700 dark:text-slate-200">
+                No sync runs yet
+              </p>
+              <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                Run a discovery sync from the connections table to create the first run.
+              </p>
+            </div>
+          </template>
+        </DataTable>
+      </div>
+    </Dialog>
+  </div>
+</template>

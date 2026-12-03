@@ -1,0 +1,99 @@
+# -----------------------------------------------------------------------------
+# Environment and secrets
+# -----------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Local keys/certificates (never commit generated material)
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+!infra/crapi/keys/jwks.json
+
+# -----------------------------------------------------------------------------
+# PHP / Laravel
+# -----------------------------------------------------------------------------
+/vendor/
+**/vendor/
+composer.phar
+.phpunit.result.cache
+.php-cs-fixer.cache
+.php-cs-fixer.php
+/build/
+**/storage/logs/*
+**/storage/framework/cache/*
+**/storage/framework/sessions/*
+**/storage/framework/views/*
+**/storage/app/private/*
+**/bootstrap/cache/*.php
+
+# -----------------------------------------------------------------------------
+# Node / frontend
+# -----------------------------------------------------------------------------
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+**/.vite/
+coverage/
+**/coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+
+# -----------------------------------------------------------------------------
+# Python / security worker
+# -----------------------------------------------------------------------------
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+**/.venv/
+venv/
+**/venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+**/*.egg-info/
+
+# -----------------------------------------------------------------------------
+# Logs, reports, runtime artifacts
+# -----------------------------------------------------------------------------
+*.log
+logs/
+**/logs/
+reports/
+**/reports/
+tmp/
+temp/
+*.tmp
+*.swp
+*.swo
+
+# Local Docker/bind-mounted state, if ever switched from named volumes
+infra/etcd_data/
+infra/data/
+
+# -----------------------------------------------------------------------------
+# Editors and OS files
+# -----------------------------------------------------------------------------
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
