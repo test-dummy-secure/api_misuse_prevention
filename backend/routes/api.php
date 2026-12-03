@@ -65,6 +65,6 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/findings', [SecurityFindingController::class, 'index']);
     Route::patch('/findings/{finding}/status', [SecurityFindingController::class, 'updateStatus']);
 
-    Route::post('/projects/{project}/reports', [ProjectReportController::class, 'store']);
+    Route::post('/projects/{project}/reports', [ProjectReportController::class, 'generate']);
     Route::get('/reports/{report}/download', [ProjectReportController::class, 'download']);
 });
