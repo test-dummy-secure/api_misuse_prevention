@@ -1,62 +1,74 @@
-# Implementation Plan
+﻿# Implementation Plan
 
-## Phase 1 - Foundation
+## Baseline status (2026-12-04)
 
-Completed:
+Baseline vertical slice is running on **XAMPP MariaDB** + Dockerized APISIX/crAPI/Redis/frontend/backend/queue/worker. Verified: auth, project/env/gateway CRUD, APISIX test/sync, discovery, assessment dispatch/worker ingestion, findings, JSON/CSV report generation.
 
-- Laravel API structure and Sanctum authentication.
-- Vue application shell and Pinia authentication state.
-- Project and environment CRUD.
-- MySQL/Redis infrastructure definitions.
+Known baseline fixes applied: APISIX `page_size>=10`, `REDIS_PREFIX=""` alignment, Docker MySQL removed from active stack.
 
-## Phase 2 - Local target environment
+## Phase 0 - Architecture alignment (in progress)
 
-In progress:
+- [x] Inspect workspace and current implementation.
+- [x] Create/align required design docs: gateway integration, API discovery, API classification, security assessment, risk analysis, reporting.
+- [x] Document all-gateway capability matrix (design for all types; incremental adapters).
+- [x] Update progress/gap audit.
+- [ ] Finalize ERD delta for org/RBAC/modes/profiles/risk/scheduling.
+- [ ] Define API contracts for new modules.
 
-- APISIX, crAPI, MySQL and Redis Compose services.
-- Loopback-only host port mappings.
-- crAPI route provisioning scripts.
-- Runtime verification is still pending.
+## Phase 1 - Foundation hardening
 
-## Phase 3 - Gateway discovery
+- [x] Laravel API + Sanctum auth.
+- [x] Project/environment CRUD.
+- [x] Basic audit logging.
+- [ ] Single-organization model and `organization_id` scoping.
+- [ ] RBAC: roles/permissions/project members, policies/gates, admin UI/API.
+- [ ] Broaden audit coverage.
 
-Completed:
+## Phase 2 - Gateway framework (all gateway types)
 
-- APISIX adapter.
-- Paginated resource retrieval.
-- Route, service and upstream normalization.
-- Synchronization run history and removed-resource tracking.
-- Vue API inventory.
+- [x] APISIX adapter (reference).
+- [ ] Adapter registry/factory and capability interface.
+- [ ] Gateway config schemas by type/auth model.
+- [ ] DiscoveryIssue persistence/UI for unsupported/partial/permission errors.
+- [ ] Mock/fixture adapter for no-access gateway onboarding.
+- [ ] Incremental adapters: Kong, AWS API Gateway, Azure APIM, Apigee, NGINX/others per access/priority.
 
-## Phase 4 - Assessment orchestration
+## Phase 3 - Discovery, inventory, mapping
 
-Implemented in code, pending runtime verification:
+- [x] APISIX discovery/normalization/dedup/sync history.
+- [ ] Manual project mapping and reassignment with audit.
+- [ ] Uncertain mapping review queue.
+- [ ] Cross-environment API identity handling.
+- [ ] Large-data pagination/indexing review.
 
-- Assessment run creation and approval.
-- API selection and test selection.
-- Redis job dispatch.
-- Cancellation and retry.
-- Worker result ingestion.
-- Finding and evidence persistence.
+## Phase 4 - Classification and test profiles
 
-## Phase 5 - Reporting
+- [x] Category suggestions with confidence/reason; manual review.
+- [ ] Category management API/UI.
+- [ ] Rule/versioned classifier configuration.
+- [ ] Test profile model/API/UI (scope, mode, categories, rate limits, credentials).
+- [ ] Passive/Safe Active/Deep assessment modes; production defaults to Passive.
 
-Implemented in code:
+## Phase 5 - Security assessment engine
 
-- JSON and CSV report generation.
-- Severity, coverage and discovery summaries.
-- Assessment history included in report payloads.
+- [x] Redis-dispatched Python worker, safety preflight, redaction, result ingestion.
+- [x] Limited read-only modules and seeded definitions.
+- [ ] Test planner service with applicability/preconditions/credentials.
+- [ ] Expand safe test modules mapped to OWASP API Top 10.
+- [ ] Scheduling, pause/resume, progress/log streaming, controlled test identities.
+- [ ] Stronger authorization/scope objects and evidence lifecycle.
 
-Not yet implemented:
+## Phase 6 - Findings, risk, reporting
 
-- PDF export.
-- Excel export.
-- Saved report comparison workflow.
+- [x] Findings/evidence persistence, JSON/CSV reports.
+- [ ] Transparent configurable RiskAnalysisService with explainability.
+- [ ] Org/project dashboards from real aggregated queries.
+- [ ] Async PDF/Excel/CSV/JSON report generation with required sections.
+- [ ] Assessment comparison and remediation tracking.
 
-## Phase 6 - Hardening
+## Phase 7 - Hardening and production readiness
 
-- Add integration tests.
-- Add worker module coverage.
-- Validate real APISIX/crAPI behavior.
-- Add access-token and credential rotation documentation.
-- Complete PDF, Excel and comparison exports.
+- [ ] PHPUnit/Pest backend tests, frontend tests, worker pytest coverage, E2E smoke.
+- [ ] Security hardening: SSRF protections, secret handling, rate limiting, audit completeness.
+- [ ] Performance: indexes, query optimization, chunked jobs, caching/materialized summaries.
+- [ ] Deployment docs, backup/restore, credential rotation, observability.

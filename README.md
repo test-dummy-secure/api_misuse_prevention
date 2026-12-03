@@ -1,4 +1,4 @@
-# API Misuse Prevention Platform
+﻿# API Misuse Prevention Platform
 
 Local-first platform for discovering APIs through Apache APISIX, assessing them
 with controlled security tests, and producing project reports. The repository
@@ -18,13 +18,17 @@ and an isolated OWASP crAPI target stack.
 | [Project overview](docs/PROJECT_OVERVIEW.md) | Scope, stack, and explicit non-goals |
 | [Architecture](docs/ARCHITECTURE.md) | Components, data flows, trust boundaries |
 | [Database design](docs/DATABASE_DESIGN.md) | Schema, constraints, history |
-| [APISIX integration](docs/APISIX_INTEGRATION.md) | Admin API usage and discovery normalization |
-| [API discovery design](docs/API_DISCOVERY_DESIGN.md) | Discovery and categorization flow |
-| [Security testing design](docs/SECURITY_TESTING_DESIGN.md) | Test execution and evidence model |
-| [Reporting design](docs/REPORTING_DESIGN.md) | Report generation and comparison |
+| [Gateway integration design](docs/GATEWAY_INTEGRATION_DESIGN.md) | Adapter contract and all-gateway capability matrix |
+| [API discovery design](docs/API_DISCOVERY_DESIGN.md) | Discovery and normalization flow |
+| [API classification design](docs/API_CLASSIFICATION_DESIGN.md) | Category suggestion, confidence, manual review |
+| [APISIX integration](docs/APISIX_INTEGRATION.md) | APISIX Admin API usage and normalization |
+| [Security assessment design](docs/SECURITY_ASSESSMENT_DESIGN.md) | Modes, planning, orchestration, safety controls |
+| [Security testing design](docs/SECURITY_TESTING_DESIGN.md) | Worker contracts and module behavior |
+| [Risk analysis design](docs/RISK_ANALYSIS_DESIGN.md) | Transparent risk scoring and confidence model |
+| [Reporting design](docs/REPORTING_DESIGN.md) | Report generation and coverage rules |
 | [Development setup](docs/DEVELOPMENT_SETUP.md) | Local XAMPP/Docker workflow and verification |
 | [Implementation plan](docs/IMPLEMENTATION_PLAN.md) | Milestones and sequencing |
-| [Project progress](docs/PROJECT_PROGRESS.md) | Current status notes |
+| [Project progress](docs/PROJECT_PROGRESS.md) | Current status and requirement gap audit |
 
 ## Stack at a glance
 
@@ -192,21 +196,21 @@ If any check fails, inspect `docker compose ... logs` before changing code.
 
 ## Troubleshooting
 
-- **`network api-discovery not found`** — run `bash scripts/create-network.sh`, or
+- **`network api-discovery not found`** â€” run `bash scripts/create-network.sh`, or
   let `bootstrap` create it.
-- **Compose complains about `APISIX_ADMIN_KEY` / `APISIX_VIEWER_KEY`** — `.env`
+- **Compose complains about `APISIX_ADMIN_KEY` / `APISIX_VIEWER_KEY`** â€” `.env`
   is missing or not passed. Always use `--env-file .env` from the repo root.
-- **Port already in use** — change the relevant `*_PORT` in `.env`; all mappings
+- **Port already in use** â€” change the relevant `*_PORT` in `.env`; all mappings
   are loopback-only.
-- **crAPI takes several minutes** — identity/community/workshop healthchecks can
+- **crAPI takes several minutes** â€” identity/community/workshop healthchecks can
   be slow on first start. Increase `WAIT_TIMEOUT` (bash) or `-WaitTimeout`
   (PowerShell).
-- **Frontend unreachable on 5173** — the frontend image may serve static nginx on
+- **Frontend unreachable on 5173** â€” the frontend image may serve static nginx on
   port 80 instead. Update the container-side port in
   `infra/docker-compose.yml`.
-- **Windows blocks the bootstrap script** — use
+- **Windows blocks the bootstrap script** â€” use
   `powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1`.
-- **Docker Desktop does not start** — ensure WSL 2 and Windows virtualization
+- **Docker Desktop does not start** â€” ensure WSL 2 and Windows virtualization
   are enabled, reboot if Windows requests it, and see
   [docs/DEVELOPMENT_SETUP.md](docs/DEVELOPMENT_SETUP.md).
 
@@ -231,3 +235,4 @@ If any check fails, inspect `docker compose ... logs` before changing code.
 - crAPI images follow upstream `${VERSION:-latest}`; `latest` can drift.
 - Resource limits use Compose `deploy.resources` with `--compatibility`, matching
   upstream crAPI guidance, but have not been validated on this host.
+

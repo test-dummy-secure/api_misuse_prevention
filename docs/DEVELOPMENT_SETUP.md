@@ -1,4 +1,4 @@
-# Development Setup
+﻿# Development Setup
 
 ## Requirements
 
@@ -8,7 +8,7 @@
 - At least 8 GB RAM is recommended; the complete APISIX + crAPI stack may be constrained on machines below this.
 - Several GB of free disk space for container images and database volumes.
 
-PHP, Composer, Node, Python and Redis run inside the Compose services. The Laravel backend connects to XAMPP MySQL on the Windows host; crAPI continues to use its own isolated PostgreSQL and MongoDB containers. Docker Desktop is required to run the full application stack.
+PHP, Composer, Node, Python and Redis run inside the Compose services. The Laravel backend connects to XAMPP MySQL on the Windows host; crAPI continues to use its own isolated PostgreSQL and MongoDB containers. Docker Desktop is required for the current local APISIX/crAPI/Redis/worker stack. XAMPP MySQL is the default system of record; Docker MySQL is optional (`--profile docker-db`, host port 3307) and should not run when XAMPP owns 3306.
 
 ## First run on Windows
 
@@ -58,3 +58,4 @@ docker compose --env-file .env -f infra/docker-compose.yml --compatibility run -
 ```
 
 For code iteration, rebuild the changed service with `docker compose ... up -d --build <service>`. No container startup or end-to-end result should be treated as verified until the checks above pass on the target machine.
+

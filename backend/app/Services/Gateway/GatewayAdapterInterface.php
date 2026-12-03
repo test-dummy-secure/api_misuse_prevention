@@ -1,10 +1,10 @@
-<?php
+﻿<?php
 
 namespace App\Services\Gateway;
 
 use App\Models\GatewayConnection;
 
-interface GatewayAdapterInterface
+use App\\Models\\GatewayConnection;\n\ninterface GatewayAdapterInterface
 {
     /**
      * Verify read access to the gateway management API.
@@ -27,3 +27,4 @@ interface GatewayAdapterInterface
      */
     public function normalize(array $resource, string $resourceType): array;
 }
+

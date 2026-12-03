@@ -12,7 +12,7 @@ use App\Services\Analysis\CategorySuggester;
 use App\Services\AuditService;
 use App\Services\Gateway\Exceptions\GatewayException;
 use App\Services\Gateway\Exceptions\GatewayResponseException;
-use App\Services\Gateway\GatewayAdapterInterface;
+use App\Services\Gateway\GatewayAdapterRegistry;
 use App\Services\RedactionService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -22,7 +22,7 @@ use Throwable;
 class DiscoveryService
 {
     public function __construct(
-        private readonly GatewayAdapterInterface $adapter,
+        private readonly GatewayAdapterRegistry $adapters,
         private readonly CategorySuggester $suggester,
         private readonly AuditService $audit,
         private readonly RedactionService $redaction,
@@ -77,11 +77,12 @@ class DiscoveryService
         $warnings = [];
 
         try {
-            $routeRaw = $this->adapter->fetchResources($connection, 'routes');
-            $routes = $this->normalizeMany($routeRaw, 'routes');
+            $adapter = $this->adapters->forConnection($connection);
+            $routeRaw = $adapter->fetchResources($connection, 'routes');
+            $routes = $this->normalizeMany($adapter, $routeRaw, 'routes');
 
             if ($routeRaw !== [] && $routes === []) {
-                throw new GatewayResponseException('APISIX returned routes that could not be normalized.');
+                throw new GatewayResponseException('Gateway returned routes that could not be normalized.');
             }
 
             $stats['routes_fetched'] = count($routes);
@@ -91,8 +92,8 @@ class DiscoveryService
             $servicesFetched = false;
 
             try {
-                $serviceRaw = $this->adapter->fetchResources($connection, 'services');
-                $services = $this->normalizeMany($serviceRaw, 'services');
+                $serviceRaw = $adapter->fetchResources($connection, 'services');
+                $services = $this->normalizeMany($adapter, $serviceRaw, 'services');
                 $servicesFetched = true;
                 $stats['services_fetched'] = count($services);
             } catch (GatewayException $exception) {
@@ -104,8 +105,8 @@ class DiscoveryService
             $upstreamsFetched = false;
 
             try {
-                $upstreamRaw = $this->adapter->fetchResources($connection, 'upstreams');
-                $upstreams = $this->normalizeMany($upstreamRaw, 'upstreams');
+                $upstreamRaw = $adapter->fetchResources($connection, 'upstreams');
+                $upstreams = $this->normalizeMany($adapter, $upstreamRaw, 'upstreams');
                 $upstreamsFetched = true;
                 $stats['upstreams_fetched'] = count($upstreams);
             } catch (GatewayException $exception) {
@@ -442,7 +443,7 @@ class DiscoveryService
     /**
      * @return array<int, array<string, mixed>>
      */
-    private function normalizeMany(array $raw, string $resourceType): array
+    private function normalizeMany($adapter, array $raw, string $resourceType): array
     {
         $normalized = [];
 
@@ -451,7 +452,7 @@ class DiscoveryService
                 continue;
             }
 
-            $item = $this->adapter->normalize($resource, $resourceType);
+            $item = $adapter->normalize($resource, $resourceType);
 
             if (($item['external_id'] ?? '') !== '') {
                 $normalized[] = $item;

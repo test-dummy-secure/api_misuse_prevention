@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # Local-only development stack: APISIX + crAPI + platform services.
 #
 # Usage (from the repository root, so the root .env is loaded):
@@ -46,6 +46,7 @@ x-backend-environment: &backend-environment
   REDIS_HOST: redis
   REDIS_PORT: "6379"
   REDIS_URL: "redis://redis:6379/0"
+  REDIS_PREFIX: ""
   CACHE_STORE: redis
   QUEUE_CONNECTION: redis
   SESSION_DRIVER: "${SESSION_DRIVER:-array}"
@@ -254,6 +255,7 @@ services:
     restart: unless-stopped
     environment:
       REDIS_URL: "redis://redis:6379/0"
+      REDIS_PREFIX: ""
       # Full Laravel internal endpoint; worker sends X-INTERNAL-TOKEN.
       LARAVEL_INTERNAL_URL: "http://backend:8000/api/internal/worker/results"
       INTERNAL_TOKEN: "${INTERNAL_WORKER_TOKEN:?INTERNAL_WORKER_TOKEN must be set in .env}"
@@ -602,3 +604,5 @@ volumes:
   mongodb-data:
   postgresql-data:
   chromadb-data:
+
+

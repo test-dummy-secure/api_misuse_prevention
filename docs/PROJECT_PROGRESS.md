@@ -1,50 +1,29 @@
-# Project Progress
 
-## Runtime status
+## Requirement gap audit (2026-12-04)
 
-Docker Desktop 4.101.0 and WSL 2 are installed and the Linux Docker engine is
-responding. On 2026-12-03, the full Compose stack built and started with the
-platform database hosted by XAMPP MariaDB. The etcd health check, APISIX Admin
-API, crAPI web, backend, frontend and APISIX `/health` route were verified.
-Laravel reports all 23 migrations applied; the database remains in XAMPP.
-The browser served the platform authentication UI. The Python worker suite
-passed all 29 tests against the rebuilt worker image.
+| Area | Status | Notes |
+|---|---|---|
+| Gateway-only discovery | Partial | APISIX Admin API only; invariant documented. No other discovery sources implemented. |
+| All gateway types supported | Partial (design) | Capability matrix added in `GATEWAY_INTEGRATION_DESIGN.md`; only APISIX adapter implemented. |
+| Auth/RBAC/org/project members | Partial | Sanctum + owner checks; roles/permissions tables exist but full RBAC/policies/project members/org management missing. |
+| Projects/environments | Implemented (basic) | CRUD and ownership checks present. |
+| Gateway connections | Implemented (APISIX) | Test/sync/history/secret encryption; no multi-auth/capability-driven config UI. |
+| Discovery/normalization/dedup/history | Implemented (basic) | Sync runs, checksums, removed marking, warnings. Missing DiscoveryIssue model/UI. |
+| Project-wise mapping | Missing/partial | APIs tied by connection/project; no uncertain mapping queue, no reassignment workflow with audit. |
+| Classification | Partial | Auto suggestions + manual review + confidence/reason. No category admin UI/API/rule versioning. |
+| Test profiles/modes/scheduling | Missing | No Passive/Safe Active/Deep mode model; no profiles; no schedule/pause/resume/progress detail. |
+| Security engine | Partial | Python worker + safety/redaction + limited modules. Many required checks/categories unimplemented. |
+| Assessment orchestration | Partial | Create/start/cancel/retry + Redis dispatch + ingestion works; missing full scope/authorization objects and controls. |
+| Findings/risk | Partial/Missing | Findings/evidence exist; transparent risk engine missing. |
+| Dashboards/reports | Partial | Basic dashboard and JSON/CSV reports. Missing org/project rich dashboards, PDF/Excel, required report sections. |
+| Audit/history | Partial | Key actions logged; needs broader coverage. |
+| Required docs | Improved | Added gateway/classification/assessment/risk design docs; still need ongoing alignment and API contracts. |
+| Automated tests | Missing/partial | Worker tests exist; backend/frontend automated suites missing/not run in this pass.
 
-## Implemented
+## Recommended next plan
 
-- Laravel authentication, project, environment, gateway and discovered API APIs.
-- Vue application shell, authentication, projects, gateway connections and API inventory views.
-- APISIX route/service/upstream discovery with normalization and synchronization history.
-- Automatic API category suggestions and manual discovery review support.
-- Python worker contracts, safety validation, redaction and modular test runners.
-- Python worker container image and build context.
-- Local bootstrap secret generation and database seeding.
-- Assessment run creation, authorization, Redis dispatch, cancellation and retry APIs.
-- Worker result ingestion with evidence, findings and per-item/per-run completion state.
-- Finding listing and status review APIs.
-- JSON and CSV project report generation from real project and assessment records.
-- Assessment and findings navigation in the Vue application.
-- XAMPP MySQL connection, schema migrations and seeders.
-- Docker-backed startup with etcd data-volume permissions initialized for the
-  pinned Bitnami daemon UID.
-- APISIX route registration for crAPI health, identity, community and workshop.
-
-## Remaining work
-
-- Test account registration/login and authenticated UI workflows.
-- Verify gateway synchronization, API discovery, assessment dispatch, worker
-  result ingestion, finding review and reports end-to-end.
-- Add and run backend/frontend automated suites; the repository currently has
-  no PHP or frontend test files.
-- Add PDF and spreadsheet exports.
-- Add a direct assessment-run detail view and API-level findings view.
-
-## Next commands
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
-docker compose --env-file .env -f infra/docker-compose.yml exec -T backend php artisan migrate --seed --force
-docker compose --env-file .env -f infra/docker-compose.yml exec -T backend php artisan test
-docker compose --env-file .env -f infra/docker-compose.yml exec -T frontend npm run build
-docker compose --env-file .env -f infra/docker-compose.yml run --rm worker python -m unittest discover -s tests
-```
+1. **Phase A - Architecture alignment**: finalize required docs/contracts, ERD updates, all-gateway capability registry, explicit scope/mode/risk models.
+2. **Phase B - Platform foundation**: organization single-tenant model, RBAC/project members, policies, audit expansion.
+3. **Phase C - Gateway framework**: adapter registry + config schemas + capability API; add mock/fixture adapter path for no-access gateways; keep APISIX reference.
+4. **Phase D - Inventory & assessment planning**: manual mapping/reassignment, category management, test profiles, Passive/Safe Active/Deep modes, scheduling/pause/resume.
+5. **Phase E - Risk/reporting/hardening**: risk engine, rich dashboards, async PDF/Excel/CSV/JSON reports, expanded safe tests, PHPUnit/Vitest/pytest/E2E, performance/index tuning.
