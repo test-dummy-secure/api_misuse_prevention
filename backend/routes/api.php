@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 
 use App\Http\Controllers\API\AuthController;
 use App\Http\Controllers\API\DashboardController;
