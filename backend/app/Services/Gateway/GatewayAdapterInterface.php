@@ -4,7 +4,7 @@ namespace App\Services\Gateway;
 
 use App\Models\GatewayConnection;
 
-use App\\Models\\GatewayConnection;\n\ninterface GatewayAdapterInterface
+interface GatewayAdapterInterface
 {
     /**
      * Verify read access to the gateway management API.
@@ -27,4 +27,3 @@ use App\\Models\\GatewayConnection;\n\ninterface GatewayAdapterInterface
      */
     public function normalize(array $resource, string $resourceType): array;
 }
-
