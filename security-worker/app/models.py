@@ -154,6 +154,7 @@ class Job(BaseModel):
 
     assessment_run_id: str | int
     assessment_result_id: str | int
+    assessment_api_item_id: str | int | None = None
     api: ApiSpec
     test: TestSpec
     scope: Scope
@@ -234,6 +235,7 @@ class Result(BaseModel):
 
     assessment_run_id: str | int
     assessment_result_id: str | int
+    assessment_api_item_id: str | int | None = None
     status: Status
     finding_classification: FindingClassification
     severity: Severity

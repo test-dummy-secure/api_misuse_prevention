@@ -169,7 +169,9 @@ Header: `X-INTERNAL-TOKEN: <INTERNAL_WORKER_TOKEN>`
 
 Validation requires an existing run and API item, the item must belong to the run, and either `security_test_definition_id` or `test_key` must resolve. Results are upserted per `(assessment_api_item_id, security_test_definition_id)`; evidence is replaced idempotently. Sensitive keys (authorization, cookies, passwords, tokens, secrets, API keys, credentials) are redacted before persistence and audit.
 
-Assessment orchestration/run creation endpoints are intentionally not implemented yet; they require an approved scope and test profile workflow.
+Assessment runs are created through `POST /api/assessment-runs`, require an explicit authorization flag before start, and dispatch worker jobs to Redis. Run actions are available at `/api/assessment-runs/{id}/start`, `/cancel`, and `/retry`. Results are ingested with the worker's API-item identifier so each test and run can be tracked to completion.
+
+Findings can be listed from `GET /api/findings` and status-reviewed through `PATCH /api/findings/{id}/status`. Project reports are generated as JSON or CSV through `POST /api/projects/{id}/reports`, then downloaded from `GET /api/reports/{id}/download`.
 
 ## Tests
 
@@ -195,7 +197,8 @@ php artisan test
 
 - No live APISIX instance was available; adapter response shapes follow documented APISIX v3 plus legacy tolerance and still need verification against the deployed version.
 - Queue worker must run for sync jobs. No inline long-running work is done in HTTP requests.
-- Assessment orchestration, test-profile generation, reporting, and worker dispatch are not implemented yet. Tables and secure result ingestion exist.
+- Assessment test selection currently uses the active test definitions, API methods and available categories; per-API test-profile authoring is still pending.
+- Project exports currently support JSON and CSV; PDF, Excel and assessment comparison remain pending.
 - Authorization is owner-scoped at the project level; roles/permissions tables exist but RBAC checks are not wired into routes yet.
 - Category suggestions are heuristic metadata analysis, not runtime API behavior analysis.
 - No seeded demo data, fake counts, or fabricated findings exist anywhere.

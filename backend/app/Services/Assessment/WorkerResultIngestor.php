@@ -132,7 +132,7 @@ class WorkerResultIngestor
                 ->whereIn('status', ['pending', 'running', 'retry'])
                 ->count();
 
-            if ($remainingItems === 0) {
+            if ($remainingItems === 0 && $run->status !== 'cancelled') {
                 $run->update([
                     'status' => 'completed',
                     'completed_at' => now(),

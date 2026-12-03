@@ -16,6 +16,12 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+$dockerBin = Join-Path $env:ProgramFiles "Docker\Docker\resources\bin"
+if ((Test-Path -LiteralPath (Join-Path $dockerBin "docker.exe")) -and
+    -not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    $env:Path = $dockerBin + [IO.Path]::PathSeparator + $env:Path
+}
+
 function Get-DotEnvValue {
     param(
         [string]$Path,
@@ -57,8 +63,11 @@ if ([string]::IsNullOrWhiteSpace($env:NETWORK_NAME)) {
 
 $networkName = if ([string]::IsNullOrWhiteSpace($env:NETWORK_NAME)) { "api-discovery" } else { $env:NETWORK_NAME }
 
-& docker network inspect $networkName 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
+$networks = & docker network ls --format "{{.Name}}"
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to list Docker networks (exit $LASTEXITCODE)."
+}
+if ($networks -contains $networkName) {
     Write-Host "Docker network '$networkName' already exists."
     return
 }
