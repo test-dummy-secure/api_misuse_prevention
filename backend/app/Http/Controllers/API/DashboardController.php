@@ -52,6 +52,7 @@ class DashboardController extends Controller
             ->count();
 
         $latestActivity = AuditLog::query()
+            ->with('user:id,name,email')
             ->where('user_id', $userId)
             ->latest('created_at')
             ->limit(10)
@@ -61,6 +62,12 @@ class DashboardController extends Controller
                 'action' => $log->action,
                 'subject_type' => $log->auditable_type ? class_basename($log->auditable_type) : null,
                 'subject_id' => $log->auditable_id,
+                'actor' => $log->user?->name ?? $log->user?->email ?? null,
+                'user' => $log->user ? [
+                    'id' => $log->user->id,
+                    'name' => $log->user->name,
+                    'email' => $log->user->email,
+                ] : null,
                 'created_at' => $log->created_at?->toIso8601String(),
             ])
             ->values()

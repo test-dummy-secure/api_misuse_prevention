@@ -46,6 +46,7 @@ const engineOptions = [
 const activePollRunId = ref(null)
 let pollTimer = null
 const isPolling = computed(() => activePollRunId.value !== null)
+const activePollRun = computed(() => runs.value.find((r) => r.id === activePollRunId.value) || null)
 
 function stopPolling() {
   if (pollTimer) {
@@ -164,11 +165,11 @@ async function retryRun(run) {
   }
 }
 
-async function exportReport(run) {
+async function exportReport(run, format = 'json') {
   try {
     const report = await generateProjectReport(run.project_id, {
       assessment_run_id: run.id,
-      format: 'json',
+      format,
     })
     const response = await downloadProjectReport(report.id)
     const contentType = response.headers?.['content-type'] || (report.format === 'csv' ? 'text/csv' : 'application/json')
@@ -176,7 +177,7 @@ async function exportReport(run) {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `project-${run.project_id}-report-${report.id}.${report.format || 'json'}`
+    link.download = `project-${run.project_id}-report-${report.id}.${report.format || format}`
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -254,7 +255,15 @@ onBeforeUnmount(() => {
         <div class="relative">
           <div v-if="isPolling" class="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-lg bg-white/75 backdrop-blur-[1px] dark:bg-slate-900/70">
             <ProgressSpinner style="width: 48px; height: 48px" stroke-width="4" />
-            <p class="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">Assessment #{{ activePollRunId }} is in progress</p>
+            <p class="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">
+              Assessment #{{ activePollRunId }} is in progress
+              <span v-if="activePollRun?.project?.name"> for {{ activePollRun.project.name }}</span>
+            </p>
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400 text-center px-4">
+              <span v-if="activePollRun?.scope?.engine">{{ String(activePollRun.scope.engine).toUpperCase() }} scan</span>
+              <span v-if="activePollRun?.environment?.name"> · {{ activePollRun.environment.name }}</span>
+              <span v-if="activePollRun?.items?.length"> · {{ activePollRun.items.length }} API(s): {{ activePollRun.items.map(i => { const a = i.discoveredApi || i.discovered_api; return a?.name || a?.path || i.discovered_api_id }).filter(Boolean).slice(0,3).join(', ') }}<span v-if="activePollRun.items.length > 3">...</span></span>
+            </p>
             <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">This will update automatically when the run completes.</p>
             <Button label="Cancel run" size="small" severity="danger" outlined class="mt-4 pointer-events-auto" @click="() => { const r = runs.find(x => x.id === activePollRunId); if (r) cancelRun(r); }" />
           </div>
@@ -265,20 +274,35 @@ onBeforeUnmount(() => {
               <div class="flex items-center gap-2 flex-wrap">
                 <strong>Assessment #{{ run.id }}</strong>
                 <Tag :value="run.status" :severity="run.status === 'completed' ? 'success' : run.status === 'cancelled' ? 'danger' : run.status === 'running' ? 'warn' : 'info'" />
-                <Tag v-if="run.scope?.engine" :value="run.scope.engine.toUpperCase()" severity="secondary" />
+                <Tag v-if="run.scope?.engine" :value="String(run.scope.engine).toUpperCase()" severity="secondary" />
               </div>
               <p class="mt-1 text-xs text-slate-500">
-                {{ run.project?.name || 'Project' }}
-                <span v-if="run.environment?.name"> · {{ run.environment.name }}</span>
-                <span v-if="run.items?.length"> · {{ run.items.length }} API(s): {{ run.items.map(i => i.discoveredApi?.path || i.discovered_api_id).filter(Boolean).slice(0,3).join(', ') }}<span v-if="run.items.length > 3">...</span></span>
+                <span class="font-medium text-slate-600 dark:text-slate-300">Project:</span> {{ run.project?.name || 'Unknown project' }}
+                <span v-if="run.environment?.name"> <span class="mx-1">·</span> <span class="font-medium text-slate-600 dark:text-slate-300">Environment:</span> {{ run.environment.name }}</span>
               </p>
-              <p class="mt-1 text-xs text-slate-500">{{ run.created_at || 'Recently created' }}</p>
+              <p class="mt-1 text-xs text-slate-500">
+                <span class="font-medium text-slate-600 dark:text-slate-300">APIs{{ run.items?.length ? ` (${run.items.length})` : '' }}:</span>
+                <span v-if="run.items?.length">
+                  {{ run.items.slice(0, 3).map(i => {
+                    const api = i.discoveredApi || i.discovered_api
+                    if (!api) return `API #${i.discovered_api_id}`
+                    const methods = Array.isArray(api.methods) && api.methods.length ? api.methods.join(',') : ''
+                    const endpoint = [methods, api.path].filter(Boolean).join(' ')
+                    if (api.name && endpoint) return `${api.name} (${endpoint})`
+                    return api.name || endpoint || `API #${i.discovered_api_id}`
+                  }).join(' · ') }}
+                  <span v-if="run.items.length > 3"> · +{{ run.items.length - 3 }} more</span>
+                </span>
+                <span v-else>None selected</span>
+              </p>
+              <p class="mt-1 text-xs text-slate-500"><span class="font-medium text-slate-600 dark:text-slate-300">Created:</span> {{ run.created_at || 'Recently created' }}</p>
             </div>
             <div class="flex flex-wrap gap-2">
               <Button v-if="run.status === 'pending'" label="Start" size="small" @click="startRun(run)" />
               <Button v-if="run.status === 'running'" label="Cancel" size="small" severity="danger" outlined @click="cancelRun(run)" />
               <Button v-if="['failed', 'cancelled', 'completed'].includes(run.status)" label="Retry" size="small" severity="secondary" outlined @click="retryRun(run)" />
-              <Button label="JSON report" size="small" severity="secondary" outlined @click="exportReport(run)" />
+              <Button label="JSON report" size="small" severity="secondary" outlined @click="exportReport(run, 'json')" />
+            <Button label="CSV report" size="small" severity="secondary" outlined @click="exportReport(run, 'csv')" />
             </div>
           </div>
         </div>

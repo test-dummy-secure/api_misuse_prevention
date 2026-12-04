@@ -27,6 +27,7 @@ class AssessmentRunController extends Controller
         $projectIds = Project::query()->where('owner_id', $request->user()->id)->pluck('id');
         $runs = AssessmentRun::query()
             ->whereIn('project_id', $projectIds)
+            ->with(['project:id,name', 'environment:id,name,slug,base_url', 'items.discoveredApi:id,name,path,methods,status'])
             ->withCount(['items', 'results'])
             ->latest()
             ->paginate((int) $request->integer('per_page', 25));
