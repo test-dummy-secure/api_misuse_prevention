@@ -88,6 +88,32 @@ class SecurityTestDefinitionSeeder extends Seeder
                 'severity_default' => 'Medium',
                 'active' => true,
             ],
+            [
+                'key' => 'zap.passive_scan',
+                'name' => 'OWASP ZAP Passive Scan',
+                'category' => 'zap',
+                'description' => 'Run OWASP ZAP passive analysis against the target API endpoint through the ZAP proxy. Passive scan does not send attack payloads.',
+                'owasp_refs' => ['API8:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
+                    'requires' => ['zap'],
+                ],
+                'severity_default' => 'Medium',
+                'active' => true,
+            ],
+            [
+                'key' => 'zap.active_scan',
+                'name' => 'OWASP ZAP Active Scan',
+                'category' => 'zap',
+                'description' => 'Run OWASP ZAP active scan against the target API endpoint. Requires explicit authorization and should be used only in approved environments.',
+                'owasp_refs' => ['API1:2023', 'API8:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
+                    'requires' => ['zap', 'explicit_approval'],
+                ],
+                'severity_default' => 'High',
+                'active' => true,
+            ],
         ];
 
         foreach ($definitions as $definition) {

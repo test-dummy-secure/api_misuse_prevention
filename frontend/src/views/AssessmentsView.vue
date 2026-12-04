@@ -36,6 +36,11 @@ const approved = ref(false)
 const allowHttp = ref(false)
 const maxRequests = ref(20)
 const rateLimit = ref(2)
+const engine = ref('custom')
+const engineOptions = [
+  { label: 'Custom worker checks', value: 'custom' },
+  { label: 'OWASP ZAP passive scan', value: 'zap' },
+]
 
 async function loadProjects() {
   projects.value = await listProjects()
@@ -66,6 +71,7 @@ async function createRun() {
       project_id: projectId.value,
       environment_id: environmentId.value,
       api_ids: apiIds.value,
+      engine: engine.value,
       approved: approved.value,
       allow_http: allowHttp.value,
       max_requests: maxRequests.value,
@@ -144,12 +150,12 @@ onMounted(async () => {
             <label class="field-label">APIs</label>
             <MultiSelect v-model="apiIds" :options="apis" option-label="name" option-value="id" class="w-full" placeholder="Select APIs" :disabled="!projectId" />
           </div>
-          <div class="flex items-end gap-3 pb-2">
-            <Checkbox v-model="approved" :binary="true" input-id="approved" />
-            <label for="approved" class="text-sm">I explicitly authorize active testing</label>
+          <div>
+            <label class="field-label">Engine</label>
+            <Dropdown v-model="engine" :options="engineOptions" option-label="label" option-value="value" class="w-full" />
           </div>
         </div>
-        <div class="mt-4 grid gap-4 sm:grid-cols-3">
+        <div class="mt-4 grid gap-4 sm:grid-cols-4">
           <div>
             <label class="field-label">Max requests</label>
             <InputNumber v-model="maxRequests" :min="1" :max="500" class="w-full" />
@@ -159,11 +165,15 @@ onMounted(async () => {
             <InputNumber v-model="rateLimit" :min="0.1" :max="100" :step="0.5" mode="decimal" class="w-full" />
           </div>
           <div class="flex items-end gap-3 pb-2">
+            <Checkbox v-model="approved" :binary="true" input-id="approved" />
+            <label for="approved" class="text-sm">I explicitly authorize testing</label>
+          </div>
+          <div class="flex items-end gap-3 pb-2">
             <Checkbox v-model="allowHttp" :binary="true" input-id="allow-http" />
             <label for="allow-http" class="text-sm">Allow plain HTTP (local only)</label>
           </div>
         </div>
-        <Message v-if="approved" severity="warn" class="mt-4">Only explicitly allowed hosts and read-only HTTP methods will be executed.</Message>
+        <Message v-if="approved" severity="warn" class="mt-4">Only explicitly authorized, in-scope targets will be scanned. ZAP active scans can be intrusive; prefer passive scans unless you have explicit approval.</Message>
         <Button label="Create run" icon="pi pi-plus" class="mt-4" :loading="loading" :disabled="!projectId || apiIds.length === 0" @click="createRun" />
       </template>
     </Card>

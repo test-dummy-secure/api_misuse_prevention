@@ -73,8 +73,8 @@ class Runner:
         self.redis = redis_client
         self.logger = logger or logging.getLogger(__name__)
 
-    def process_payload(self, payload: Any) -> Result | None:
-        """Parse one raw queue payload and return a publishable result.
+    def process_payload(self, payload: Any) -> list[Result] | None:
+        """Parse one raw queue payload and return publishable results.
 
         Returns ``None`` only when the payload has no usable run/result IDs, in
         which case there is nowhere to attach a result.
@@ -102,9 +102,13 @@ class Runner:
         try:
             job = Job.model_validate(data)
         except ValidationError as exc:
-            return self._validation_failure(data, exc)
+            failure = self._validation_failure(data, exc)
+            return [failure] if failure is not None else None
 
-        return self.run_job(job)
+        result = self.run_job(job)
+        if isinstance(result, list):
+            return result
+        return [result]
 
     def _validation_failure(self, data: dict[str, Any], exc: ValidationError) -> Result | None:
         run_id = data.get("assessment_run_id")
@@ -268,6 +272,22 @@ class Runner:
             result.finding_classification.value,
             result.requests_sent,
         )
+        extra_results = []
+        for extra in getattr(outcome, "extra_results", []) or []:
+            if isinstance(extra, Result):
+                safe_evidence = [_redact_evidence(redactor, item) for item in (extra.evidence or [])]
+                classification, severity = _clamp(extra.finding_classification, extra.severity, extra.status, safe_evidence)
+                extra_results.append(extra.model_copy(update={
+                    "summary": redactor.redact_text(extra.summary or "")[:8000],
+                    "impact": redactor.redact_text(extra.impact or "")[:8000],
+                    "recommendation": redactor.redact_text(extra.recommendation or "")[:8000],
+                    "reason": redactor.redact_text(extra.reason)[:4000] if extra.reason else None,
+                    "evidence": safe_evidence,
+                    "finding_classification": classification,
+                    "severity": severity,
+                }))
+        if extra_results:
+            return [result, *extra_results]
         return result
 
     @staticmethod

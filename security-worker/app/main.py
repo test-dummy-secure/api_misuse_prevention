@@ -99,17 +99,18 @@ def main() -> int:
 
             _queue, raw_payload = item
             try:
-                result = runner.process_payload(raw_payload)
+                results = runner.process_payload(raw_payload)
             except Exception as exc:
                 # The runner handles expected failures; this is a last-resort guard
                 # so one malformed job cannot terminate the worker.
                 LOGGER.error("unhandled job processing error: %s", type(exc).__name__)
                 continue
 
-            if result is None:
+            if not results:
                 continue
 
-            publisher.publish(result)
+            for result in results if isinstance(results, list) else [results]:
+                publisher.publish(result)
     except KeyboardInterrupt:
         LOGGER.info("interrupted; exiting")
     finally:

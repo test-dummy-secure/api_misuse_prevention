@@ -72,13 +72,15 @@ class Settings:
     internal_token: str | None = field(default=None, repr=False)
     result_delivery: str = "redis"
     verify_tls: bool = True
-    max_job_duration_seconds: int = 120
+    max_job_duration_seconds: int = 300
     max_response_bytes: int = 65_536
     request_connect_timeout_seconds: float = 10.0
     blpop_timeout_seconds: int = 5
     result_post_timeout_seconds: float = 10.0
     log_level: str = "INFO"
     user_agent: str = "SecureAPI-Assessment-Worker/0.1 (authorized-testing)"
+    zap_api_url: str | None = None
+    zap_api_key: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -105,7 +107,7 @@ class Settings:
             result_delivery=delivery,
             verify_tls=_env_bool("SECURITY_HTTP_VERIFY_TLS", True),
             max_job_duration_seconds=_env_int(
-                "SECURITY_MAX_JOB_DURATION_SECONDS", 120, 10, 1800
+                "SECURITY_MAX_JOB_DURATION_SECONDS", 300, 10, 1800
             ),
             max_response_bytes=_env_int(
                 "SECURITY_MAX_RESPONSE_BYTES", 65_536, 1024, 1_048_576
@@ -122,6 +124,8 @@ class Settings:
                 "SECURITY_HTTP_USER_AGENT",
                 "SecureAPI-Assessment-Worker/0.1 (authorized-testing)",
             ),
+            zap_api_url=_env_optional("ZAP_API_URL"),
+            zap_api_key=_env_optional("ZAP_API_KEY"),
         )
 
     @property

@@ -19,6 +19,8 @@ class AssessmentOrchestrator
 
     public function create(array $data, int $actorId): AssessmentRun
     {
+        $engine = $data['engine'] ?? 'custom';
+
         $run = AssessmentRun::create([
             'project_id' => $data['project_id'],
             'environment_id' => $data['environment_id'] ?? null,
@@ -28,6 +30,7 @@ class AssessmentOrchestrator
             'scope' => [
                 'api_ids' => array_values(array_unique($data['api_ids'])),
                 'test_keys' => array_values(array_unique($data['test_keys'] ?? [])),
+                'engine' => $engine,
                 'approved' => (bool) $data['approved'],
                 'rate_limit_per_second' => $data['rate_limit_per_second'] ?? 2,
                 'max_requests' => $data['max_requests'] ?? 20,
@@ -137,7 +140,7 @@ class AssessmentOrchestrator
             return 0;
         }
 
-        $definitions = $this->definitionsFor($api, $scope['test_keys'] ?? []);
+        $definitions = $this->definitionsFor($api, $scope['test_keys'] ?? [], $scope['engine'] ?? 'custom');
         $dispatched = 0;
 
         foreach ($definitions as $definition) {
@@ -165,11 +168,15 @@ class AssessmentOrchestrator
         return $dispatched;
     }
 
-    private function definitionsFor(DiscoveredApi $api, array $testKeys): array
+    private function definitionsFor(DiscoveredApi $api, array $testKeys, string $engine = 'custom'): array
     {
         $query = SecurityTestDefinition::query()->where('active', true);
         if ($testKeys !== []) {
             $query->whereIn('key', $testKeys);
+        }
+
+        if ($engine === 'zap' && $testKeys === []) {
+            $query->where('key', 'zap.passive_scan');
         }
 
         $methods = array_map('strtoupper', $api->methods ?? []);
@@ -178,11 +185,24 @@ class AssessmentOrchestrator
             ->filter()
             ->all();
 
-        return $query->get()->filter(function (SecurityTestDefinition $definition) use ($methods, $categories): bool {
+        return $query->get()->filter(function (SecurityTestDefinition $definition) use ($methods, $categories, $engine, $testKeys): bool {
+            $isZap = str_starts_with($definition->key, 'zap.');
+
+            if ($engine === 'zap' && ! $isZap) {
+                return false;
+            }
+            if ($engine !== 'zap' && $isZap && ! in_array($definition->key, $testKeys, true)) {
+                return false;
+            }
+
             $applicability = $definition->applicability ?? [];
             $requiredMethods = array_map('strtoupper', $applicability['methods'] ?? []);
             if ($requiredMethods !== [] && array_intersect($requiredMethods, $methods) === []) {
                 return false;
+            }
+
+            if ($isZap) {
+                return true;
             }
 
             $category = strtolower($definition->category);
@@ -216,6 +236,11 @@ class AssessmentOrchestrator
             $allowHosts[] = $parsedHost;
         }
 
+        $isZap = str_starts_with($definition->key, 'zap.');
+        $mode = $isZap
+            ? (str_contains($definition->key, 'active') ? 'active-authorized' : 'passive')
+            : 'active-authorized';
+
         $payload = [
             'assessment_run_id' => $run->id,
             'assessment_result_id' => $result->id,
@@ -228,6 +253,7 @@ class AssessmentOrchestrator
                 'metadata' => [
                     'environment' => $environment?->slug,
                     'gateway_resource_id' => $api->external_route_id,
+                    'engine' => $scope['engine'] ?? 'custom',
                 ],
             ],
             'test' => [
@@ -240,7 +266,7 @@ class AssessmentOrchestrator
                 'allow_hosts' => $allowHosts,
                 'approved_environments' => $environment ? [$environment->slug] : [],
                 'rate_limit_per_second' => (float) ($scope['rate_limit_per_second'] ?? 2),
-                'timeout_seconds' => 15,
+                'timeout_seconds' => $isZap ? 300 : 15,
                 'max_requests' => (int) ($scope['max_requests'] ?? 20),
                 'require_explicit_approval' => true,
                 'allow_http' => (bool) ($scope['allow_http'] ?? false),
@@ -252,7 +278,7 @@ class AssessmentOrchestrator
                 'approval_id' => (string) $run->id,
                 'approved_at' => $run->approved_at?->toIso8601String(),
             ],
-            'mode' => 'active-authorized',
+            'mode' => $mode,
         ];
 
         Redis::rpush('security:jobs', json_encode($payload, JSON_UNESCAPED_SLASHES));

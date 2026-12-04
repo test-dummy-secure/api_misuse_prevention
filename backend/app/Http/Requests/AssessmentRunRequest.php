@@ -20,6 +20,7 @@ class AssessmentRunRequest extends FormRequest
             'api_ids.*' => ['required', 'integer', 'exists:discovered_apis,id'],
             'test_keys' => ['nullable', 'array'],
             'test_keys.*' => ['string', 'exists:security_test_definitions,key'],
+            'engine' => ['nullable', 'string', 'in:custom,zap'],
             'approved' => ['required', 'boolean'],
             'rate_limit_per_second' => ['nullable', 'numeric', 'min:0.1', 'max:100'],
             'max_requests' => ['nullable', 'integer', 'min:1', 'max:500'],

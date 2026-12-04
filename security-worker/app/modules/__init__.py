@@ -8,6 +8,7 @@ from .data_exposure import DataExposureModule
 from .input_validation import InputValidationModule
 from .rate_limit import RateLimitModule
 from .security_configuration import SecurityConfigurationModule
+from .zap_scan import ZapScanModule
 from .base import SecurityModule
 from ..models import Job
 
@@ -29,12 +30,17 @@ CATEGORY_MODULES: dict[str, type[SecurityModule]] = {
     "input_validation": InputValidationModule,
     "rate_limiting": RateLimitModule,
     "security_configuration": SecurityConfigurationModule,
+    "zap": ZapScanModule,
 }
 
 
 def select_module(job: Job) -> SecurityModule | None:
     """Return the module selected by a known test key or supported category."""
-    module_type = TEST_KEY_MODULES.get(job.test.key.strip().upper())
+    key = job.test.key.strip()
+    if key.lower().startswith("zap."):
+        return ZapScanModule()
+
+    module_type = TEST_KEY_MODULES.get(key.upper())
     if module_type is None:
         module_type = CATEGORY_MODULES.get(job.test.category.strip().lower())
 

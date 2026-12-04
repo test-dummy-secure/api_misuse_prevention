@@ -180,6 +180,22 @@ class WorkerResultIngestor
             $definition = SecurityTestDefinition::where('key', $payload['test_key'])->first();
         }
 
+        if (! $definition && ! empty($payload['test_key']) && str_starts_with((string) $payload['test_key'], 'zap.')) {
+            $key = (string) $payload['test_key'];
+            $definition = SecurityTestDefinition::firstOrCreate(
+                ['key' => $key],
+                [
+                    'name' => $payload['test_name'] ?? ('ZAP: '.$key),
+                    'category' => 'zap',
+                    'description' => $payload['test_description'] ?? 'Auto-created from OWASP ZAP alert.',
+                    'owasp_refs' => isset($payload['owasp_refs']) && is_array($payload['owasp_refs']) ? $payload['owasp_refs'] : [],
+                    'applicability' => ['methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']],
+                    'severity_default' => $payload['severity'] ?? 'Medium',
+                    'active' => true,
+                ]
+            );
+        }
+
         if (! $definition) {
             throw ValidationException::withMessages([
                 'test_key' => 'No matching security test definition was found.',
