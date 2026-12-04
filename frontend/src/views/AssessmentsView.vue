@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
 import Card from 'primevue/card'
 import Dropdown from 'primevue/dropdown'
@@ -7,6 +7,7 @@ import InputNumber from 'primevue/inputnumber'
 import MultiSelect from 'primevue/multiselect'
 import Checkbox from 'primevue/checkbox'
 import Message from 'primevue/message'
+import ProgressSpinner from 'primevue/progressspinner'
 import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
 import { listProjects, listEnvironments } from '../services/projects'
@@ -41,6 +42,49 @@ const engineOptions = [
   { label: 'Custom worker checks', value: 'custom' },
   { label: 'OWASP ZAP passive scan', value: 'zap' },
 ]
+
+const activePollRunId = ref(null)
+let pollTimer = null
+const isPolling = computed(() => activePollRunId.value !== null)
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  activePollRunId.value = null
+}
+
+async function pollRun(runId) {
+  try {
+    const run = await getAssessmentRun(runId)
+    const status = run?.status
+    if (['completed', 'failed', 'cancelled'].includes(status)) {
+      stopPolling()
+      await loadRuns()
+      toast.add({
+        severity: status === 'completed' ? 'success' : status === 'failed' ? 'error' : 'warn',
+        summary: `Assessment #${runId} ${status}`,
+        detail: status === 'completed' ? 'The test run finished. Results are now available.' : `The test run ended with status: ${status}.`,
+        life: 5000,
+      })
+      return
+    }
+    await loadRuns()
+  } catch (error) {
+    // keep polling on transient errors, but avoid spamming toasts
+    console.warn('Assessment poll failed', error)
+  }
+}
+
+function startPollingForRun(runId) {
+  if (!runId) return
+  if (activePollRunId.value === runId && pollTimer) return
+  stopPolling()
+  activePollRunId.value = runId
+  pollRun(runId)
+  pollTimer = setInterval(() => pollRun(runId), 3000)
+}
 
 async function loadProjects() {
   projects.value = await listProjects()
@@ -90,19 +134,30 @@ async function startRun(run) {
   try {
     await startAssessmentRun(run.id)
     await loadRuns()
+    startPollingForRun(run.id)
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Start failed', detail: getErrorMessage(error), life: 6000 })
   }
 }
 
 async function cancelRun(run) {
-  await cancelAssessmentRun(run.id)
-  await loadRuns()
+  try {
+    await cancelAssessmentRun(run.id)
+    if (activePollRunId.value === run.id) stopPolling()
+    await loadRuns()
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Cancel failed', detail: getErrorMessage(error), life: 6000 })
+  }
 }
 
 async function retryRun(run) {
-  await retryAssessmentRun(run.id)
-  await loadRuns()
+  try {
+    await retryAssessmentRun(run.id)
+    await loadRuns()
+    startPollingForRun(run.id)
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Retry failed', detail: getErrorMessage(error), life: 6000 })
+  }
 }
 
 async function exportReport(run) {
@@ -129,6 +184,12 @@ async function exportReport(run) {
 
 onMounted(async () => {
   await Promise.all([loadProjects(), loadRuns()])
+  const running = runs.value.find((r) => r.status === 'running' || r.status === 'pending')
+  if (running) startPollingForRun(running.id)
+})
+
+onBeforeUnmount(() => {
+  stopPolling()
 })
 </script>
 
@@ -178,29 +239,43 @@ onMounted(async () => {
       </template>
     </Card>
 
-    <Card>
-      <template #title>Assessment history</template>
+        <Card class="relative overflow-hidden">
+      <template #title>
+        <div class="flex items-center justify-between gap-3">
+          <span>Assessment history</span>
+          <span v-if="isPolling" class="text-sm font-normal text-slate-500">Updating automatically…</span>
+        </div>
+      </template>
       <template #content>
-        <div v-if="runs.length === 0" class="text-sm text-slate-500">No assessments have been created.</div>
-        <div v-for="run in runs" :key="run.id" class="flex flex-col gap-3 border-b py-4 last:border-0 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div class="flex items-center gap-2 flex-wrap">
-              <strong>Assessment #{{ run.id }}</strong>
-              <Tag :value="run.status" :severity="run.status === 'completed' ? 'success' : run.status === 'cancelled' ? 'danger' : 'info'" />
-              <Tag v-if="run.scope?.engine" :value="run.scope.engine.toUpperCase()" severity="secondary" />
-            </div>
-            <p class="mt-1 text-xs text-slate-500">
-              {{ run.project?.name || 'Project' }}
-              <span v-if="run.environment?.name"> · {{ run.environment.name }}</span>
-              <span v-if="run.items?.length"> · {{ run.items.length }} API(s): {{ run.items.map(i => i.discoveredApi?.path || i.discovered_api_id).filter(Boolean).slice(0,3).join(', ') }}<span v-if="run.items.length > 3">…</span></span>
-            </p>
-            <p class="mt-1 text-xs text-slate-500">{{ run.created_at || 'Recently created' }}</p>
+        <div class="relative">
+          <div v-if="isPolling" class="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-lg bg-white/75 backdrop-blur-[1px] dark:bg-slate-900/70">
+            <ProgressSpinner style="width: 48px; height: 48px" stroke-width="4" />
+            <p class="mt-3 text-sm font-medium text-slate-700 dark:text-slate-200">Assessment #{{ activePollRunId }} is in progress</p>
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">This will update automatically when the run completes.</p>
+            <Button label="Cancel run" size="small" severity="danger" outlined class="mt-4 pointer-events-auto" @click="() => { const r = runs.find(x => x.id === activePollRunId); if (r) cancelRun(r); }" />
           </div>
-          <div class="flex flex-wrap gap-2">
-            <Button v-if="run.status === 'pending'" label="Start" size="small" @click="startRun(run)" />
-            <Button v-if="run.status === 'running'" label="Cancel" size="small" severity="danger" outlined @click="cancelRun(run)" />
-            <Button v-if="['failed', 'cancelled', 'completed'].includes(run.status)" label="Retry" size="small" severity="secondary" outlined @click="retryRun(run)" />
-            <Button label="JSON report" size="small" severity="secondary" outlined @click="exportReport(run)" />
+
+          <div v-if="runs.length === 0" class="text-sm text-slate-500">No assessments have been created.</div>
+          <div v-for="run in runs" :key="run.id" class="flex flex-col gap-3 border-b py-4 last:border-0 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <strong>Assessment #{{ run.id }}</strong>
+                <Tag :value="run.status" :severity="run.status === 'completed' ? 'success' : run.status === 'cancelled' ? 'danger' : run.status === 'running' ? 'warn' : 'info'" />
+                <Tag v-if="run.scope?.engine" :value="run.scope.engine.toUpperCase()" severity="secondary" />
+              </div>
+              <p class="mt-1 text-xs text-slate-500">
+                {{ run.project?.name || 'Project' }}
+                <span v-if="run.environment?.name"> · {{ run.environment.name }}</span>
+                <span v-if="run.items?.length"> · {{ run.items.length }} API(s): {{ run.items.map(i => i.discoveredApi?.path || i.discovered_api_id).filter(Boolean).slice(0,3).join(', ') }}<span v-if="run.items.length > 3">...</span></span>
+              </p>
+              <p class="mt-1 text-xs text-slate-500">{{ run.created_at || 'Recently created' }}</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <Button v-if="run.status === 'pending'" label="Start" size="small" @click="startRun(run)" />
+              <Button v-if="run.status === 'running'" label="Cancel" size="small" severity="danger" outlined @click="cancelRun(run)" />
+              <Button v-if="['failed', 'cancelled', 'completed'].includes(run.status)" label="Retry" size="small" severity="secondary" outlined @click="retryRun(run)" />
+              <Button label="JSON report" size="small" severity="secondary" outlined @click="exportReport(run)" />
+            </div>
           </div>
         </div>
       </template>
