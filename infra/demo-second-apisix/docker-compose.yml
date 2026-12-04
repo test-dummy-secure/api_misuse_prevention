@@ -28,4 +28,4 @@ networks:
   demo-net:
   app-net:
     external: true
-    name: api-misuse-prevention_default
+    name: api-discovery
