@@ -4,6 +4,7 @@ namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
 use App\Models\AssessmentApiItem;
+use App\Models\AssessmentRun;
 use App\Models\AuditLog;
 use App\Models\DiscoveredApi;
 use App\Models\GatewayConnection;
@@ -43,6 +44,11 @@ class DashboardController extends Controller
             ->distinct()
             ->count('discovered_api_id');
 
+        $pendingAssessments = AssessmentRun::query()
+            ->whereIn('project_id', $projectIds)
+            ->where('status', 'pending')
+            ->count();
+
         $findingsQuery = SecurityFinding::query()
             ->whereIn('discovered_api_id', (clone $discoveredApis)->select('id'));
 
@@ -78,7 +84,7 @@ class DashboardController extends Controller
             'projects' => (int) $projectIds->count(),
             'discovered_apis' => (int) $discoveredCount,
             'assessed_apis' => (int) $assessedCount,
-            'pending_assessments' => (int) max(0, $discoveredCount - $assessedCount),
+            'pending_assessments' => (int) $pendingAssessments,
             'findings' => (int) $findings,
             'critical_high_findings' => (int) $criticalHighFindings,
             'latest_activity' => $latestActivity,
