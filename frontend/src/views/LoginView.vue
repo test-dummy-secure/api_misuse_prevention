@@ -89,13 +89,13 @@ async function submit() {
   <div class="flex min-h-screen bg-slate-100 dark:bg-slate-950">
     <div class="relative hidden w-1/2 overflow-hidden bg-slate-950 lg:flex">
       <div
-        class="absolute inset-0 bg-gradient-to-br from-brand-950 via-slate-950 to-slate-900"
+        class="absolute inset-0 bg-gradient-to-br from-brand-950 via-slate-950 to-cyan-950/70"
       ></div>
       <div
         class="absolute -left-24 top-1/4 h-96 w-96 rounded-full bg-brand-600/20 blur-3xl"
       ></div>
       <div
-        class="absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl"
+        class="absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-cyan-500/15 blur-3xl"
       ></div>
 
       <div class="relative z-10 flex w-full flex-col justify-between p-12 xl:p-16">

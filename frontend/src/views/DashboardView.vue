@@ -148,7 +148,7 @@ useAutoRefresh(() => loadSummary({ silent: true }))
           <template #content>
             <div class="flex items-start justify-between gap-3">
               <div
-                class="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-50 text-brand-600 ring-1 ring-brand-100/80 dark:bg-brand-500/10 dark:text-brand-300 dark:ring-brand-500/20"
+                class="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-brand-50 to-cyan-50 text-brand-600 ring-1 ring-brand-100/80 dark:from-brand-500/10 dark:to-cyan-500/10 dark:text-cyan-300 dark:ring-brand-500/20"
               >
                 <i :class="[card.icon, 'text-base']"></i>
               </div>
