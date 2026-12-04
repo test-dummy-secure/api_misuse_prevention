@@ -197,7 +197,8 @@ class AssessmentOrchestrator
 
             $applicability = $definition->applicability ?? [];
             $requiredMethods = array_map('strtoupper', $applicability['methods'] ?? []);
-            if ($requiredMethods !== [] && array_intersect($requiredMethods, $methods) === []) {
+            $hasWildcardMethod = in_array('*', $methods, true) || in_array('ANY', $methods, true);
+            if ($requiredMethods !== [] && ! $hasWildcardMethod && array_intersect($requiredMethods, $methods) === []) {
                 return false;
             }
 
