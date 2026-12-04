@@ -1,0 +1,31 @@
+﻿name: demo-second-apisix
+
+services:
+  demo-etcd:
+    image: bitnamilegacy/etcd:3.5.11
+    environment:
+      ETCD_ENABLE_V2: "true"
+      ALLOW_NONE_AUTHENTICATION: "yes"
+      ETCD_ADVERTISE_CLIENT_URLS: "http://demo-etcd:2379"
+      ETCD_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+    networks:
+      - demo-net
+
+  demo-apisix:
+    image: apache/apisix:3.21.0-debian
+    depends_on:
+      - demo-etcd
+    volumes:
+      - ./config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    ports:
+      - "127.0.0.1:19080:9080"
+      - "127.0.0.1:19180:9180"
+    networks:
+      - demo-net
+      - app-net
+
+networks:
+  demo-net:
+  app-net:
+    external: true
+    name: api-misuse-prevention_default
