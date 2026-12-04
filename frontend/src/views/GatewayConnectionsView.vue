@@ -20,6 +20,7 @@ import {
   listSyncRuns,
   syncGatewayConnection,
   testGatewayConnection,
+  updateGatewayConnection,
 } from '../services/gateways'
 import { listEnvironments, listProjects } from '../services/projects'
 import {
@@ -45,6 +46,8 @@ const projectsLoading = ref(false)
 const createVisible = ref(false)
 const creating = ref(false)
 const createError = ref('')
+const editingId = ref(null)
+const pendingEnvironmentId = ref(null)
 const formEnvironments = ref([])
 const formEnvironmentsLoading = ref(false)
 const environmentNames = reactive({})
@@ -77,6 +80,8 @@ watch(createVisible, (visible) => {
   if (!visible) {
     form.api_key = ''
     createError.value = ''
+    editingId.value = null
+    pendingEnvironmentId.value = null
   }
 })
 
@@ -92,6 +97,11 @@ watch(
     formEnvironmentsLoading.value = true
     try {
       formEnvironments.value = await listEnvironments(projectId)
+      if (pendingEnvironmentId.value) {
+        const exists = formEnvironments.value.some((e) => String(e.id) === String(pendingEnvironmentId.value))
+        form.environment_id = exists ? pendingEnvironmentId.value : null
+        pendingEnvironmentId.value = null
+      }
     } catch (requestError) {
       createError.value = getErrorMessage(
         requestError,
@@ -199,8 +209,10 @@ async function loadGatewayCapabilities() {
 }
 
 function openCreateDialog() {
+  editingId.value = null
+  pendingEnvironmentId.value = null
   form.name = ''
-  form.type = 'apisix'
+  form.type = gatewayTypeOptions.value.find((o) => o.implemented)?.value || 'apisix'
   form.management_url = ''
   form.auth_type = 'api_key'
   form.api_key = ''
@@ -209,6 +221,38 @@ function openCreateDialog() {
   formEnvironments.value = []
   createError.value = ''
   createVisible.value = true
+}
+
+async function openEditDialog(connection) {
+  editingId.value = connection.id
+  createError.value = ''
+  form.name = connection.name || ''
+  form.type = connection.type || 'apisix'
+  form.management_url = connection.management_url || ''
+  form.auth_type = connection.auth_type || 'api_key'
+  form.api_key = ''
+  formEnvironments.value = []
+  form.environment_id = null
+  pendingEnvironmentId.value = connection.environment_id ?? null
+
+  const projectId = connection.project_id ?? null
+  const projectChanged = String(form.project_id) !== String(projectId)
+  form.project_id = projectId
+  createVisible.value = true
+
+  if (!projectChanged && projectId) {
+    formEnvironmentsLoading.value = true
+    try {
+      formEnvironments.value = await listEnvironments(projectId)
+      const exists = formEnvironments.value.some((e) => String(e.id) === String(pendingEnvironmentId.value))
+      form.environment_id = exists ? pendingEnvironmentId.value : null
+      pendingEnvironmentId.value = null
+    } catch (requestError) {
+      createError.value = getErrorMessage(requestError, 'Unable to load environments for the selected project.')
+    } finally {
+      formEnvironmentsLoading.value = false
+    }
+  }
 }
 
 async function submitConnection() {
@@ -230,37 +274,51 @@ async function submitConnection() {
     createError.value = 'Select an environment.'
     return
   }
-  if (!form.api_key.trim()) {
+  if (!editingId.value && !form.api_key.trim()) {
     createError.value = 'API key is required for APISIX Admin API authentication.'
     return
   }
 
   creating.value = true
   try {
-    await createGatewayConnection({
+    const payload = {
       name: form.name.trim(),
       type: form.type,
       management_url: form.management_url.trim(),
       auth_type: form.auth_type,
-      api_key: form.api_key,
       project_id: form.project_id,
       environment_id: form.environment_id,
-    })
+    }
+    if (form.api_key.trim()) {
+      payload.api_key = form.api_key
+    }
+
+    if (editingId.value) {
+      await updateGatewayConnection(editingId.value, payload)
+      toast.add({
+        severity: 'success',
+        summary: 'Gateway connection updated',
+        detail: 'Connection details were saved.',
+        life: 4000,
+      })
+    } else {
+      await createGatewayConnection(payload)
+      toast.add({
+        severity: 'success',
+        summary: 'Gateway connection created',
+        detail: 'Test the connection before starting discovery.',
+        life: 4000,
+      })
+    }
 
     createVisible.value = false
     form.api_key = ''
-    toast.add({
-      severity: 'success',
-      summary: 'Gateway connection created',
-      detail: 'Test the connection before starting discovery.',
-      life: 4000,
-    })
     await loadConnections()
   } catch (requestError) {
-    createError.value = getErrorMessage(requestError, 'Gateway connection could not be created.')
+    createError.value = getErrorMessage(requestError, editingId.value ? 'Gateway connection could not be updated.' : 'Gateway connection could not be created.')
     toast.add({
       severity: 'error',
-      summary: 'Create connection failed',
+      summary: editingId.value ? 'Update connection failed' : 'Create connection failed',
       detail: createError.value,
       life: 7000,
     })
@@ -591,6 +649,14 @@ onMounted(async () => {
                 @click="openHistory(data)"
               />
               <Button
+                label="Edit"
+                icon="pi pi-pencil"
+                size="small"
+                severity="secondary"
+                text
+                @click="openEditDialog(data)"
+              />
+              <Button
                 icon="pi pi-trash"
                 size="small"
                 severity="danger"
@@ -628,7 +694,7 @@ onMounted(async () => {
     <Dialog
       v-model:visible="createVisible"
       modal
-      header="New gateway connection"
+      :header="editingId ? 'Edit gateway connection' : 'New gateway connection'"
       :style="{ width: '38rem' }"
       :breakpoints="{ '768px': '95vw' }"
       :draggable="false"
@@ -710,20 +776,20 @@ onMounted(async () => {
         </div>
 
         <div>
-          <label for="api-key" class="field-label">API key</label>
+          <label for="api-key" class="field-label">API key <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
           <Password
             v-model="form.api_key"
             input-id="api-key"
             :feedback="false"
             toggle-mask
             autocomplete="new-password"
-            placeholder="X-API-KEY value"
+            :placeholder="editingId ? 'Leave blank to keep existing key' : 'X-API-KEY value'"
             class="w-full"
             input-class="w-full"
             :disabled="creating"
           />
           <p class="field-hint">
-            Sent once to the backend and stored encrypted. It is never displayed after save.
+            {{ editingId ? 'Only enter a new key if you want to replace the stored credential.' : 'Sent once to the backend and stored encrypted. It is never displayed after save.' }}
           </p>
         </div>
 
@@ -773,8 +839,8 @@ onMounted(async () => {
             @click="createVisible = false"
           />
           <Button
-            label="Create connection"
-            icon="pi pi-plus"
+            :label="editingId ? 'Save changes' : 'Create connection'"
+            :icon="editingId ? 'pi pi-check' : 'pi pi-plus'"
             :loading="creating"
             :disabled="creating"
             @click="submitConnection"

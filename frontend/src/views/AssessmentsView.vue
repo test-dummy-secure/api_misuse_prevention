@@ -184,10 +184,16 @@ onMounted(async () => {
         <div v-if="runs.length === 0" class="text-sm text-slate-500">No assessments have been created.</div>
         <div v-for="run in runs" :key="run.id" class="flex flex-col gap-3 border-b py-4 last:border-0 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2 flex-wrap">
               <strong>Assessment #{{ run.id }}</strong>
               <Tag :value="run.status" :severity="run.status === 'completed' ? 'success' : run.status === 'cancelled' ? 'danger' : 'info'" />
+              <Tag v-if="run.scope?.engine" :value="run.scope.engine.toUpperCase()" severity="secondary" />
             </div>
+            <p class="mt-1 text-xs text-slate-500">
+              {{ run.project?.name || 'Project' }}
+              <span v-if="run.environment?.name"> · {{ run.environment.name }}</span>
+              <span v-if="run.items?.length"> · {{ run.items.length }} API(s): {{ run.items.map(i => i.discoveredApi?.path || i.discovered_api_id).filter(Boolean).slice(0,3).join(', ') }}<span v-if="run.items.length > 3">…</span></span>
+            </p>
             <p class="mt-1 text-xs text-slate-500">{{ run.created_at || 'Recently created' }}</p>
           </div>
           <div class="flex flex-wrap gap-2">

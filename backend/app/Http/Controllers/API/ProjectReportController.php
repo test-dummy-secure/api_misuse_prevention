@@ -76,9 +76,16 @@ class ProjectReportController extends Controller
 
     private function buildPayload(Project $project, ?AssessmentRun $run): array
     {
-        $apis = $project->discoveredApis()
+        $allApis = $project->discoveredApis()
             ->with(['categoryMappings.category', 'gatewayConnection:id,name,type,management_url'])
             ->get();
+
+        $assessedApiIds = $run
+            ? $run->items()->pluck('discovered_api_id')->filter()->unique()->values()
+            : collect();
+        $apis = $run && $assessedApiIds->isNotEmpty()
+            ? $allApis->whereIn('id', $assessedApiIds)->values()
+            : $allApis;
 
         $findingQuery = SecurityFinding::query()
             ->whereIn('discovered_api_id', $apis->pluck('id'))
@@ -91,17 +98,33 @@ class ProjectReportController extends Controller
         $severity = $findings->countBy('severity')->sortKeys()->all();
         $completed = 0;
         $applicable = 0;
+        $resultDetails = [];
         if ($run) {
-            $results = $run->results()->get();
+            $results = $run->results()->with(['testDefinition:id,key,name,category', 'assessmentApiItem.discoveredApi:id,name,path,methods'])->get();
             $applicable = $results->count();
             $completed = $results->whereIn('status', ['Passed', 'Failed'])->count();
+            $resultDetails = $results->map(fn ($result) => [
+                'id' => $result->id,
+                'test_key' => $result->testDefinition?->key,
+                'test_name' => $result->testDefinition?->name,
+                'api' => $result->assessmentApiItem?->discoveredApi?->path,
+                'status' => $result->status,
+                'severity' => $result->severity,
+                'classification' => $result->finding_classification,
+                'summary' => $result->summary,
+                'impact' => $result->impact,
+                'recommendation' => $result->recommendation,
+                'executed_at' => $result->executed_at?->toIso8601String(),
+            ])->values()->all();
         }
 
         return [
             'executive_summary' => [
                 'project' => $project->name,
                 'assessment_run_id' => $run?->id,
+                'engine' => $run?->scope['engine'] ?? null,
                 'discovered_api_count' => $apis->count(),
+                'project_api_count' => $allApis->count(),
                 'finding_count' => $findings->count(),
                 'critical_high_findings' => $findings->whereIn('severity', ['Critical', 'High'])->count(),
             ],
@@ -131,6 +154,7 @@ class ProjectReportController extends Controller
                 'total_applicable_checks' => $applicable,
                 'percentage' => $applicable > 0 ? round(($completed / $applicable) * 100, 2) : 0,
             ],
+            'assessment_results' => $resultDetails,
             'severity_distribution' => $severity,
             'verified_vulnerabilities' => $findings->where('classification', 'Verified Vulnerability')->values(),
             'potential_vulnerabilities' => $findings->where('classification', 'Potential Vulnerability')->values(),
@@ -142,6 +166,7 @@ class ProjectReportController extends Controller
                 'Findings are derived only from completed assessment records.',
                 'Blocked, inconclusive and untested checks do not count as passed.',
                 'Reports do not provide an assurance claim for areas outside the assessment scope.',
+                $run ? 'Discovered API inventory is scoped to APIs selected in the assessment run when available.' : 'No assessment run selected; inventory shows project APIs.',
             ],
         ];
     }
@@ -150,6 +175,19 @@ class ProjectReportController extends Controller
     {
         $stream = fopen('php://temp', 'r+');
         fputcsv($stream, ['Section', 'Type', 'Name', 'Severity', 'Classification', 'Status', 'Path', 'Description']);
+
+        foreach ($payload['assessment_results'] ?? [] as $result) {
+            fputcsv($stream, [
+                'Assessment Result',
+                $result['test_key'] ?? '',
+                $result['test_name'] ?? '',
+                $result['severity'] ?? '',
+                $result['classification'] ?? '',
+                $result['status'] ?? '',
+                $result['api'] ?? '',
+                $result['summary'] ?? '',
+            ]);
+        }
 
         foreach ($payload['findings'] as $finding) {
             fputcsv($stream, [
