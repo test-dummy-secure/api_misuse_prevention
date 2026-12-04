@@ -52,7 +52,7 @@ async function handleLogout() {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-100 dark:bg-slate-950">
+  <div class="min-h-screen bg-slate-50 dark:bg-slate-950">
     <transition
       enter-active-class="transition-opacity duration-200"
       enter-from-class="opacity-0"
@@ -70,12 +70,12 @@ async function handleLogout() {
     </transition>
 
     <aside
-      class="fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900 lg:translate-x-0"
+      class="fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-slate-200/80 bg-white/95 backdrop-blur-sm transition-transform duration-200 dark:border-slate-800 dark:bg-slate-900/95 lg:translate-x-0"
       :class="mobileOpen ? 'translate-x-0' : '-translate-x-full'"
     >
-      <div class="flex h-16 items-center gap-3 border-b border-slate-200 px-5 dark:border-slate-800">
+      <div class="flex h-16 items-center gap-3 border-b border-slate-200/80 px-5 dark:border-slate-800">
         <div
-          class="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-sm shadow-brand-500/30"
+          class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-md shadow-brand-500/25 ring-1 ring-white/20"
         >
           <i class="pi pi-shield text-base"></i>
         </div>
@@ -83,14 +83,14 @@ async function handleLogout() {
           <p class="truncate text-sm font-semibold text-slate-900 dark:text-white">
             API Security
           </p>
-          <p class="truncate text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          <p class="truncate text-[11px] uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
             Assessment Platform
           </p>
         </div>
       </div>
 
-      <nav class="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-        <p class="px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+      <nav class="flex-1 space-y-1 overflow-y-auto px-3 py-5">
+        <p class="px-3 pb-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 dark:text-slate-500">
           Workspace
         </p>
         <RouterLink
@@ -102,22 +102,24 @@ async function handleLogout() {
         >
           <a
             :href="href"
-            class="group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors"
+            class="group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150"
             :class="
               isActive
-                ? 'bg-brand-50 text-brand-700 dark:bg-brand-500/10 dark:text-brand-300'
+                ? 'bg-brand-50 text-brand-700 shadow-sm shadow-brand-100/60 ring-1 ring-brand-100 dark:bg-brand-500/10 dark:text-brand-300 dark:ring-brand-500/20 dark:shadow-none'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
             "
             @click="navigate"
           >
-            <i
-              :class="[item.icon, 'text-base']"
-              :aria-hidden="true"
-            ></i>
+            <span
+              class="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
+              :class="isActive ? 'bg-brand-100/80 text-brand-600 dark:bg-brand-500/15 dark:text-brand-300' : 'text-slate-400 group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300'"
+            >
+              <i :class="[item.icon, 'text-[15px]']" :aria-hidden="true"></i>
+            </span>
             <span class="truncate">{{ item.label }}</span>
             <span
               v-if="isActive"
-              class="ml-auto h-1.5 w-1.5 rounded-full bg-brand-500"
+              class="ml-auto h-1.5 w-1.5 rounded-full bg-brand-500 shadow-sm shadow-brand-400/50"
             ></span>
           </a>
         </RouterLink>
@@ -153,7 +155,7 @@ async function handleLogout() {
 
     <div class="lg:pl-64">
       <header
-        class="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90 sm:px-6 lg:px-8"
+        class="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-slate-200/80 bg-white/80 px-4 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/80 sm:px-6 lg:px-8"
       >
         <Button
           icon="pi pi-bars"

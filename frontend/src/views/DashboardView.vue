@@ -148,7 +148,7 @@ useAutoRefresh(() => loadSummary({ silent: true }))
           <template #content>
             <div class="flex items-start justify-between gap-3">
               <div
-                class="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                class="flex h-11 w-11 items-center justify-center rounded-xl bg-brand-50 text-brand-600 ring-1 ring-brand-100/80 dark:bg-brand-500/10 dark:text-brand-300 dark:ring-brand-500/20"
               >
                 <i :class="[card.icon, 'text-base']"></i>
               </div>
@@ -161,7 +161,7 @@ useAutoRefresh(() => loadSummary({ silent: true }))
             <p class="mt-4 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
               {{ metricValue(card.key) }}
             </p>
-            <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            <p class="mt-1.5 text-sm font-medium text-slate-500 dark:text-slate-400">
               {{ card.label }}
             </p>
           </template>

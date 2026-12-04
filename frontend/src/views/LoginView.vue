@@ -19,6 +19,8 @@ const form = reactive({
   password: '',
 })
 const formError = ref('')
+const emailError = ref('')
+const passwordError = ref('')
 const submitting = ref(false)
 
 function safeRedirect() {
@@ -29,8 +31,20 @@ function safeRedirect() {
   return '/dashboard'
 }
 
+function extractFieldErrors(error) {
+  const errors = error?.response?.data?.errors
+  if (!errors || typeof errors !== 'object') return {}
+  const out = {}
+  for (const [key, messages] of Object.entries(errors)) {
+    out[key] = Array.isArray(messages) ? messages.join(' ') : String(messages)
+  }
+  return out
+}
+
 async function submit() {
   formError.value = ''
+  emailError.value = ''
+  passwordError.value = ''
 
   if (!form.email.trim() || !form.password) {
     formError.value = 'Enter your email address and password.'
@@ -51,11 +65,18 @@ async function submit() {
     })
     await router.replace(safeRedirect())
   } catch (error) {
-    formError.value = getErrorMessage(error, 'Sign in failed. Check your credentials and try again.')
+    const fieldErrors = extractFieldErrors(error)
+    emailError.value = fieldErrors.email || ''
+    passwordError.value = fieldErrors.password || ''
+
+    if (!emailError.value && !passwordError.value) {
+      formError.value = getErrorMessage(error, 'Sign in failed. Please try again.')
+    }
+
     toast.add({
       severity: 'error',
       summary: 'Sign in failed',
-      detail: formError.value,
+      detail: emailError.value || passwordError.value || formError.value || 'Sign in failed.',
       life: 6000,
     })
   } finally {
@@ -165,8 +186,12 @@ async function submit() {
                 autocomplete="email"
                 placeholder="you@example.com"
                 class="w-full"
+                :invalid="!!emailError"
                 :disabled="submitting"
               />
+              <p v-if="emailError" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                {{ emailError }}
+              </p>
             </div>
 
             <div>
@@ -180,8 +205,12 @@ async function submit() {
                 placeholder="Enter your password"
                 class="w-full"
                 input-class="w-full"
+                :invalid="!!passwordError"
                 :disabled="submitting"
               />
+              <p v-if="passwordError" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                {{ passwordError }}
+              </p>
             </div>
 
             <Button
