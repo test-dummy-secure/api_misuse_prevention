@@ -100,14 +100,14 @@ class ProjectReportController extends Controller
         $applicable = 0;
         $resultDetails = [];
         if ($run) {
-            $results = $run->results()->with(['testDefinition:id,key,name,category', 'assessmentApiItem.discoveredApi:id,name,path,methods'])->get();
+            $results = $run->results()->with(['testDefinition:id,key,name,category', 'apiItem.discoveredApi:id,name,path,methods'])->get();
             $applicable = $results->count();
             $completed = $results->whereIn('status', ['Passed', 'Failed'])->count();
             $resultDetails = $results->map(fn ($result) => [
                 'id' => $result->id,
                 'test_key' => $result->testDefinition?->key,
                 'test_name' => $result->testDefinition?->name,
-                'api' => $result->assessmentApiItem?->discoveredApi?->path,
+                'api' => $result->apiItem?->discoveredApi?->path,
                 'status' => $result->status,
                 'severity' => $result->severity,
                 'classification' => $result->finding_classification,
@@ -159,9 +159,6 @@ class ProjectReportController extends Controller
             'verified_vulnerabilities' => $findings->where('classification', 'Verified Vulnerability')->values(),
             'potential_vulnerabilities' => $findings->where('classification', 'Potential Vulnerability')->values(),
             'findings' => $findings,
-            'assessment_history' => $project->assessmentRuns()->latest()->limit(25)->get([
-                'id', 'status', 'started_at', 'completed_at', 'created_at',
-            ]),
             'limitations' => [
                 'Findings are derived only from completed assessment records.',
                 'Blocked, inconclusive and untested checks do not count as passed.',
