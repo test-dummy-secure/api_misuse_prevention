@@ -48,6 +48,7 @@ const creating = ref(false)
 const createError = ref('')
 const editingId = ref(null)
 const pendingEnvironmentId = ref(null)
+const apiKeyReadonly = ref(true)
 const formEnvironments = ref([])
 const formEnvironmentsLoading = ref(false)
 const environmentNames = reactive({})
@@ -83,6 +84,7 @@ watch(createVisible, (visible) => {
     editingId.value = null
     pendingEnvironmentId.value = null
   }
+  apiKeyReadonly.value = true
 })
 
 watch(
@@ -712,7 +714,10 @@ onMounted(async () => {
         Create a project with at least one environment before adding a gateway connection.
       </Message>
 
-      <form class="space-y-4" @submit.prevent="submitConnection">
+      <form class="space-y-4" autocomplete="off" @submit.prevent="submitConnection">
+        <!-- Decoy fields to reduce browser autofill of saved login credentials -->
+        <input type="text" name="username" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;height:0;width:0;pointer-events:none" />
+        <input type="password" name="password" autocomplete="current-password" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;height:0;width:0;pointer-events:none" />
         <div>
           <label for="connection-name" class="field-label">Connection name</label>
           <InputText
@@ -770,6 +775,8 @@ onMounted(async () => {
             v-model="form.management_url"
             class="w-full font-mono"
             placeholder="http://apisix-admin:9180"
+            autocomplete="off"
+            name="gateway-management-url"
             :disabled="creating"
           />
           <p class="field-hint">Read-only APISIX Admin API base URL. No gateway traffic is proxied.</p>
@@ -780,6 +787,7 @@ onMounted(async () => {
           <Password
             v-model="form.api_key"
             input-id="api-key"
+            name="gateway-api-key-token"
             :feedback="false"
             toggle-mask
             autocomplete="new-password"
@@ -787,6 +795,7 @@ onMounted(async () => {
             class="w-full"
             input-class="w-full"
             :disabled="creating"
+            :pt="{ pcInputText: { root: { readonly: apiKeyReadonly, onFocus: () => { apiKeyReadonly = false } } } }"
           />
           <p class="field-hint">
             {{ editingId ? 'Only enter a new key if you want to replace the stored credential.' : 'Sent once to the backend and stored encrypted. It is never displayed after save.' }}
