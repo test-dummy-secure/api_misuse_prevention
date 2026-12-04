@@ -5,6 +5,7 @@ import Dropdown from 'primevue/dropdown'
 import Tag from 'primevue/tag'
 import Button from 'primevue/button'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { listFindings, updateFindingStatus } from '../services/assessments'
 import { getErrorMessage } from '../services/helpers'
 
@@ -15,12 +16,19 @@ const status = ref(null)
 const severities = ['Critical', 'High', 'Medium', 'Low', 'Informational']
 const statuses = ['open', 'accepted', 'resolved', 'false_positive']
 
-async function load() {
-  const data = await listFindings({
-    severity: severity.value,
-    status: status.value,
-  })
-  findings.value = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+async function load(options = {}) {
+  const silent = options?.silent === true
+  try {
+    const data = await listFindings({
+      severity: severity.value,
+      status: status.value,
+    })
+    findings.value = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+  } catch (error) {
+    if (!silent) {
+      toast.add({ severity: 'error', summary: 'Load failed', detail: getErrorMessage(error), life: 6000 })
+    }
+  }
 }
 
 async function changeStatus(finding, nextStatus) {
@@ -32,7 +40,8 @@ async function changeStatus(finding, nextStatus) {
   }
 }
 
-onMounted(load)
+onMounted(() => load())
+useAutoRefresh(() => load({ silent: true }))
 </script>
 
 <template>

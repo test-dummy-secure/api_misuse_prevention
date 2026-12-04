@@ -12,6 +12,7 @@ import Select from 'primevue/select'
 import Tag from 'primevue/tag'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import {
   createGatewayConnection,
   deleteGatewayConnection,
@@ -151,22 +152,24 @@ async function loadEnvironmentLabels(rows) {
   )
 }
 
-async function loadConnections() {
-  loading.value = true
+async function loadConnections({ silent = false } = {}) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     connections.value = await listGatewayConnections()
     void loadEnvironmentLabels(connections.value)
   } catch (requestError) {
     error.value = getErrorMessage(requestError, 'Unable to load gateway connections.')
-    toast.add({
-      severity: 'error',
-      summary: 'Gateway connections unavailable',
-      detail: error.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Gateway connections unavailable',
+        detail: error.value,
+        life: 6000,
+      })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -425,22 +428,24 @@ async function openHistory(connection) {
   await loadSyncRuns()
 }
 
-async function loadSyncRuns() {
+async function loadSyncRuns({ silent = false } = {}) {
   if (!historyConnection.value) return
-  historyLoading.value = true
+  if (!silent) historyLoading.value = true
   historyError.value = ''
   try {
     syncRuns.value = await listSyncRuns(historyConnection.value.id)
   } catch (requestError) {
     historyError.value = getErrorMessage(requestError, 'Unable to load sync history.')
-    toast.add({
-      severity: 'error',
-      summary: 'Sync history unavailable',
-      detail: historyError.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Sync history unavailable',
+        detail: historyError.value,
+        life: 6000,
+      })
+    }
   } finally {
-    historyLoading.value = false
+    if (!silent) historyLoading.value = false
   }
 }
 
@@ -504,6 +509,10 @@ function selectedGatewayCapability() {
 onMounted(async () => {
   await Promise.allSettled([loadConnections(), loadProjects(), loadGatewayCapabilities()])
 })
+useAutoRefresh(() => {
+  loadConnections({ silent: true })
+  if (historyVisible.value) loadSyncRuns({ silent: true })
+})
 </script>
 
 <template>
@@ -516,30 +525,12 @@ onMounted(async () => {
         </p>
       </div>
       <div class="flex gap-2">
-        <Button
-          label="Refresh"
-          icon="pi pi-refresh"
-          severity="secondary"
-          outlined
-          :loading="loading"
-          @click="loadConnections"
-        />
         <Button label="New connection" icon="pi pi-plus" @click="openCreateDialog" />
       </div>
     </div>
 
     <Message v-if="error" severity="error" :closable="false">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          icon="pi pi-refresh"
-          size="small"
-          severity="danger"
-          text
-          @click="loadConnections"
-        />
-      </div>
+      <span>{{ error }}</span>
     </Message>
 
     <Message v-if="lastSyncResult" severity="info" :closable="false">
@@ -871,29 +862,11 @@ onMounted(async () => {
           <p class="text-sm text-slate-500 dark:text-slate-400">
             Discovery sync runs returned by the backend for this connection.
           </p>
-          <Button
-            label="Refresh history"
-            icon="pi pi-refresh"
-            size="small"
-            severity="secondary"
-            outlined
-            :loading="historyLoading"
-            @click="loadSyncRuns"
-          />
+
         </div>
 
         <Message v-if="historyError" severity="error" :closable="false">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <span>{{ historyError }}</span>
-            <Button
-              label="Retry"
-              icon="pi pi-refresh"
-              size="small"
-              severity="danger"
-              text
-              @click="loadSyncRuns"
-            />
-          </div>
+          <span>{{ historyError }}</span>
         </Message>
 
         <div v-if="historyLoading && !syncRuns.length" class="flex items-center justify-center py-12">

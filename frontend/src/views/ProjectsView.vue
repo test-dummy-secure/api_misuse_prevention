@@ -12,6 +12,7 @@ import Tag from 'primevue/tag'
 import Textarea from 'primevue/textarea'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import {
   createEnvironment,
   createProject,
@@ -66,21 +67,23 @@ function environmentCount(project) {
   return '—'
 }
 
-async function loadProjects() {
-  loading.value = true
+async function loadProjects({ silent = false } = {}) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     projects.value = await listProjects()
   } catch (requestError) {
     error.value = getErrorMessage(requestError, 'Unable to load projects.')
-    toast.add({
-      severity: 'error',
-      summary: 'Projects unavailable',
-      detail: error.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Projects unavailable',
+        detail: error.value,
+        life: 6000,
+      })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -170,22 +173,24 @@ async function openEnvironments(project) {
   await loadEnvironments()
 }
 
-async function loadEnvironments() {
+async function loadEnvironments({ silent = false } = {}) {
   if (!activeProject.value) return
-  environmentsLoading.value = true
+  if (!silent) environmentsLoading.value = true
   environmentsError.value = ''
   try {
     environments.value = await listEnvironments(activeProject.value.id)
   } catch (requestError) {
     environmentsError.value = getErrorMessage(requestError, 'Unable to load environments.')
-    toast.add({
-      severity: 'error',
-      summary: 'Environments unavailable',
-      detail: environmentsError.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Environments unavailable',
+        detail: environmentsError.value,
+        life: 6000,
+      })
+    }
   } finally {
-    environmentsLoading.value = false
+    if (!silent) environmentsLoading.value = false
   }
 }
 
@@ -260,7 +265,11 @@ function confirmEnvironmentDelete(environment) {
   })
 }
 
-onMounted(loadProjects)
+onMounted(() => loadProjects())
+useAutoRefresh(() => {
+  loadProjects({ silent: true })
+  if (environmentsVisible.value) loadEnvironments({ silent: true })
+})
 </script>
 
 <template>
@@ -273,30 +282,12 @@ onMounted(loadProjects)
         </p>
       </div>
       <div class="flex gap-2">
-        <Button
-          label="Refresh"
-          icon="pi pi-refresh"
-          severity="secondary"
-          outlined
-          :loading="loading"
-          @click="loadProjects"
-        />
         <Button label="New project" icon="pi pi-plus" @click="openCreateDialog" />
       </div>
     </div>
 
     <Message v-if="error" severity="error" :closable="false">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          icon="pi pi-refresh"
-          size="small"
-          severity="danger"
-          text
-          @click="loadProjects"
-        />
-      </div>
+      <span>{{ error }}</span>
     </Message>
 
     <section class="surface-card overflow-hidden">
@@ -449,17 +440,7 @@ onMounted(loadProjects)
     >
       <div class="space-y-5">
         <Message v-if="environmentsError" severity="error" :closable="false">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <span>{{ environmentsError }}</span>
-            <Button
-              label="Retry"
-              icon="pi pi-refresh"
-              size="small"
-              severity="danger"
-              text
-              @click="loadEnvironments"
-            />
-          </div>
+          <span>{{ environmentsError }}</span>
         </Message>
 
         <div v-if="environmentsLoading" class="flex items-center justify-center py-10">

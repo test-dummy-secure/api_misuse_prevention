@@ -10,6 +10,7 @@ import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { listProjects, listEnvironments } from '../services/projects'
 import { listDiscoveredApis } from '../services/discoveredApis'
 import {
@@ -95,9 +96,15 @@ async function loadProjects() {
   projects.value = await listProjects()
 }
 
-async function loadRuns() {
-  const data = await listAssessmentRuns()
-  runs.value = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+async function loadRuns({ silent = false } = {}) {
+  try {
+    const data = await listAssessmentRuns()
+    runs.value = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+  } catch (error) {
+    if (!silent) {
+      toast.add({ severity: 'error', summary: 'Failed to load assessments', detail: getErrorMessage(error), life: 6000 })
+    }
+  }
 }
 
 async function projectChanged() {
@@ -191,6 +198,10 @@ onMounted(async () => {
   await Promise.all([loadProjects(), loadRuns()])
   const running = runs.value.find((r) => r.status === 'running')
   if (running) startPollingForRun(running.id)
+})
+
+useAutoRefresh(() => {
+  if (!isPolling.value) loadRuns({ silent: true })
 })
 
 onBeforeUnmount(() => {

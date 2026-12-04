@@ -9,6 +9,7 @@ import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { getDashboardSummary } from '../services/dashboard'
 import { formatDateTime, getErrorMessage, titleCase } from '../services/helpers'
 
@@ -90,25 +91,28 @@ function activityWhen(row) {
   return formatDateTime(row.created_at || row.occurred_at || row.timestamp || row.at)
 }
 
-async function loadSummary() {
-  loading.value = true
+async function loadSummary({ silent = false } = {}) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     summary.value = await getDashboardSummary()
   } catch (requestError) {
     error.value = getErrorMessage(requestError, 'Unable to load the dashboard summary.')
-    toast.add({
-      severity: 'error',
-      summary: 'Dashboard unavailable',
-      detail: error.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Dashboard unavailable',
+        detail: error.value,
+        life: 6000,
+      })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
-onMounted(loadSummary)
+onMounted(() => loadSummary())
+useAutoRefresh(() => loadSummary({ silent: true }))
 </script>
 
 <template>
@@ -120,28 +124,10 @@ onMounted(loadSummary)
           Live assessment coverage from your projects, gateways and API inventory.
         </p>
       </div>
-      <Button
-        label="Refresh"
-        icon="pi pi-refresh"
-        severity="secondary"
-        outlined
-        :loading="loading"
-        @click="loadSummary"
-      />
     </div>
 
     <Message v-if="error" severity="error" :closable="false">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          icon="pi pi-refresh"
-          size="small"
-          severity="danger"
-          text
-          @click="loadSummary"
-        />
-      </div>
+      <span>{{ error }}</span>
     </Message>
 
     <div v-if="loading && !summary" class="surface-card flex items-center justify-center py-24">

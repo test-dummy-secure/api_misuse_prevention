@@ -10,6 +10,7 @@ import ProgressSpinner from 'primevue/progressspinner'
 import Select from 'primevue/select'
 import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { listDiscoveredApis } from '../services/discoveredApis'
 import { listGatewayConnections } from '../services/gateways'
 import { listEnvironments, listProjects } from '../services/projects'
@@ -295,8 +296,8 @@ function buildParams() {
   return params
 }
 
-async function loadApis() {
-  loading.value = true
+async function loadApis({ silent = false } = {}) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     const result = await listDiscoveredApis(buildParams())
@@ -304,14 +305,16 @@ async function loadApis() {
     meta.value = result.meta
   } catch (requestError) {
     error.value = getErrorMessage(requestError, 'Unable to load discovered APIs.')
-    toast.add({
-      severity: 'error',
-      summary: 'Inventory unavailable',
-      detail: error.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Inventory unavailable',
+        detail: error.value,
+        life: 6000,
+      })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -466,6 +469,7 @@ function categoryConfidence(category) {
 onMounted(async () => {
   await Promise.allSettled([loadReferenceData(), loadApis()])
 })
+useAutoRefresh(() => loadApis({ silent: true }))
 </script>
 
 <template>
@@ -477,14 +481,7 @@ onMounted(async () => {
           API inventory normalized from gateway discovery. Filters and rows come from the backend.
         </p>
       </div>
-      <Button
-        label="Refresh"
-        icon="pi pi-refresh"
-        severity="secondary"
-        outlined
-        :loading="loading"
-        @click="loadApis"
-      />
+
     </div>
 
     <section class="surface-card p-4 sm:p-5">
@@ -574,17 +571,7 @@ onMounted(async () => {
     </section>
 
     <Message v-if="error" severity="error" :closable="false">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          icon="pi pi-refresh"
-          size="small"
-          severity="danger"
-          text
-          @click="loadApis"
-        />
-      </div>
+      <span>{{ error }}</span>
     </Message>
 
     <section class="surface-card overflow-hidden">
