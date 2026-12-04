@@ -53,6 +53,7 @@ const apiKeyReadonly = ref(true)
 const formEnvironments = ref([])
 const formEnvironmentsLoading = ref(false)
 const environmentNames = reactive({})
+const loadedEnvProjectIds = new Set()
 
 const form = reactive({
   name: '',
@@ -137,17 +138,22 @@ function environmentLabel(row) {
   return '—'
 }
 
-async function loadEnvironmentLabels(rows) {
+async function loadEnvironmentLabels(rows, { force = false } = {}) {
   const projectIds = [
     ...new Set(rows.map((row) => row.project_id).filter((id) => id !== null && id !== undefined)),
-  ]
+  ].filter((id) => force || !loadedEnvProjectIds.has(String(id)))
 
   await Promise.allSettled(
     projectIds.map(async (projectId) => {
-      const environments = await listEnvironments(projectId)
-      environments.forEach((environment) => {
-        environmentNames[environment.id] = environment.name
-      })
+      try {
+        const environments = await listEnvironments(projectId)
+        environments.forEach((environment) => {
+          environmentNames[environment.id] = environment.name
+        })
+        loadedEnvProjectIds.add(String(projectId))
+      } catch {
+        // skip failed project label load; will retry on next force/manual load
+      }
     }),
   )
 }

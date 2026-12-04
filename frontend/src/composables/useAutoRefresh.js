@@ -1,24 +1,35 @@
 ﻿import { onBeforeUnmount, onMounted } from 'vue'
 
-export function useAutoRefresh(callback, intervalMs = 15000) {
-  let timer = null
+export function useAutoRefresh(callback, { cooldownMs = 3000 } = {}) {
+  let inFlight = false
+  let lastRun = 0
 
-  const start = () => {
-    stop()
-    timer = setInterval(() => {
-      if (document.visibilityState === 'visible') callback()
-    }, intervalMs)
-  }
-
-  const stop = () => {
-    if (timer) {
-      clearInterval(timer)
-      timer = null
+  const tick = async () => {
+    if (inFlight || document.visibilityState !== 'visible') return
+    const now = Date.now()
+    if (now - lastRun < cooldownMs) return
+    inFlight = true
+    lastRun = now
+    try {
+      await callback()
+    } finally {
+      inFlight = false
     }
   }
 
-  onMounted(start)
-  onBeforeUnmount(stop)
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') tick()
+  }
 
-  return { start, stop }
+  onMounted(() => {
+    window.addEventListener('focus', tick)
+    document.addEventListener('visibilitychange', onVisibility)
+  })
+
+  onBeforeUnmount(() => {
+    window.removeEventListener('focus', tick)
+    document.removeEventListener('visibilitychange', onVisibility)
+  })
+
+  return { refresh: tick }
 }
