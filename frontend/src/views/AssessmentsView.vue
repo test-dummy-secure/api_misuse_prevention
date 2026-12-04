@@ -70,7 +70,11 @@ async function pollRun(runId) {
       })
       return
     }
-    await loadRuns()
+    // Update only the polled run in-place to avoid full-list refresh flicker/loop
+    const idx = runs.value.findIndex((r) => r.id === runId)
+    if (idx !== -1 && run) {
+      runs.value[idx] = { ...runs.value[idx], ...run }
+    }
   } catch (error) {
     // keep polling on transient errors, but avoid spamming toasts
     console.warn('Assessment poll failed', error)
@@ -184,7 +188,7 @@ async function exportReport(run) {
 
 onMounted(async () => {
   await Promise.all([loadProjects(), loadRuns()])
-  const running = runs.value.find((r) => r.status === 'running' || r.status === 'pending')
+  const running = runs.value.find((r) => r.status === 'running')
   if (running) startPollingForRun(running.id)
 })
 
