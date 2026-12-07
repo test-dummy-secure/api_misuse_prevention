@@ -16,6 +16,7 @@ class AssessmentRunRequest extends FormRequest
         return [
             'project_id' => ['required', 'integer', 'exists:projects,id'],
             'environment_id' => ['nullable', 'integer', 'exists:environments,id'],
+            'assessment_credential_id' => ['nullable', 'integer', 'exists:assessment_credentials,id'],
             'api_ids' => ['required', 'array', 'min:1'],
             'api_ids.*' => ['required', 'integer', 'exists:discovered_apis,id'],
             'test_keys' => ['nullable', 'array'],

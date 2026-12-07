@@ -14,6 +14,11 @@ import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { listProjects, listEnvironments } from '../services/projects'
 import { listDiscoveredApis } from '../services/discoveredApis'
 import {
+  listAssessmentCredentials,
+  createAssessmentCredential,
+  deleteAssessmentCredential,
+} from '../services/assessmentCredentials'
+import {
   cancelAssessmentRun,
   createAssessmentRun,
   downloadProjectReport,
@@ -30,10 +35,12 @@ const runs = ref([])
 const projects = ref([])
 const environments = ref([])
 const apis = ref([])
+const credentials = ref([])
 const loading = ref(false)
 const projectId = ref(null)
 const environmentId = ref(null)
 const apiIds = ref([])
+const credentialId = ref(null)
 const approved = ref(false)
 const allowHttp = ref(false)
 const maxRequests = ref(20)
@@ -42,6 +49,14 @@ const engine = ref('custom')
 const engineOptions = [
   { label: 'Custom worker checks', value: 'custom' },
   { label: 'OWASP ZAP passive scan', value: 'zap' },
+]
+const showCredentialForm = ref(false)
+const credSaving = ref(false)
+const credForm = ref({ name: '', auth_type: 'api_key_header', header_name: 'x-api-key', secret: '', description: '' })
+const credTypeOptions = [
+  { label: 'API Key / Custom Header', value: 'api_key_header' },
+  { label: 'Bearer Token', value: 'bearer' },
+  { label: 'Basic Auth (user:pass)', value: 'basic' },
 ]
 
 const activePollRunId = ref(null)
@@ -107,15 +122,62 @@ async function loadRuns({ silent = false } = {}) {
   }
 }
 
+async function loadCredentials() {
+  if (!projectId.value) { credentials.value = []; return }
+  try {
+    credentials.value = await listAssessmentCredentials(projectId.value)
+  } catch (error) {
+    credentials.value = []
+  }
+}
+
+async function saveCredential() {
+  if (!projectId.value || !credForm.value.name.trim() || !credForm.value.secret) return
+  credSaving.value = true
+  try {
+    await createAssessmentCredential({
+      project_id: projectId.value,
+      environment_id: environmentId.value,
+      name: credForm.value.name.trim(),
+      auth_type: credForm.value.auth_type,
+      header_name: credForm.value.auth_type === 'bearer' ? 'Authorization' : (credForm.value.header_name || 'x-api-key'),
+      secret: credForm.value.secret,
+      description: credForm.value.description || null,
+    })
+    credForm.value = { name: '', auth_type: 'api_key_header', header_name: 'x-api-key', secret: '', description: '' }
+    showCredentialForm.value = false
+    await loadCredentials()
+    toast.add({ severity: 'success', summary: 'Credential saved', detail: 'Assessment credential stored (secret encrypted).', life: 3500 })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Credential save failed', detail: getErrorMessage(error), life: 6000 })
+  } finally {
+    credSaving.value = false
+  }
+}
+
+async function removeCredential(id) {
+  try {
+    await deleteAssessmentCredential(id)
+    if (credentialId.value === id) credentialId.value = null
+    await loadCredentials()
+    toast.add({ severity: 'success', summary: 'Credential deleted', life: 2500 })
+  } catch (error) {
+    toast.add({ severity: 'error', summary: 'Delete failed', detail: getErrorMessage(error), life: 5000 })
+  }
+}
+
 async function projectChanged() {
   environmentId.value = null
   apiIds.value = []
+  credentialId.value = null
   environments.value = projectId.value ? await listEnvironments(projectId.value) : []
   if (projectId.value) {
     const data = await listDiscoveredApis({ project_id: projectId.value, per_page: 100 })
     apis.value = data.items
+    await loadCredentials()
   } else {
     apis.value = []
+    credentials.value = []
   }
 }
 
@@ -126,6 +188,7 @@ async function createRun() {
     const run = await createAssessmentRun({
       project_id: projectId.value,
       environment_id: environmentId.value,
+      assessment_credential_id: credentialId.value,
       api_ids: apiIds.value,
       engine: engine.value,
       approved: approved.value,
@@ -230,6 +293,51 @@ onBeforeUnmount(() => {
           <div>
             <label class="field-label">Engine</label>
             <Dropdown v-model="engine" :options="engineOptions" option-label="label" option-value="value" class="w-full" />
+          </div>
+        </div>
+
+        <div class="mt-4 grid gap-4 md:grid-cols-2">
+          <div>
+            <label class="field-label">Assessment credential (for protected APIs)</label>
+            <Dropdown v-model="credentialId" :options="credentials" option-label="name" option-value="id" class="w-full" placeholder="No auth (public APIs)" show-clear :disabled="!projectId" />
+            <p class="mt-1 text-xs text-slate-500">Select a saved credential for auth-protected APIs (Bearer/API key). Leave empty for public APIs.</p>
+          </div>
+          <div class="flex items-end gap-2">
+            <Button :label="showCredentialForm ? 'Close credential form' : 'Add credential'" icon="pi pi-key" size="small" severity="secondary" outlined :disabled="!projectId" @click="showCredentialForm = !showCredentialForm" />
+          </div>
+        </div>
+
+        <div v-if="showCredentialForm" class="mt-4 rounded-lg border border-slate-200 p-4 dark:border-slate-700">
+          <div class="grid gap-4 md:grid-cols-3">
+            <div>
+              <label class="field-label">Credential name</label>
+              <input v-model="credForm.name" class="w-full rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900" placeholder="e.g. HRM API Key" />
+            </div>
+            <div>
+              <label class="field-label">Auth type</label>
+              <Dropdown v-model="credForm.auth_type" :options="credTypeOptions" option-label="label" option-value="value" class="w-full" />
+            </div>
+            <div>
+              <label class="field-label">Header name</label>
+              <input v-model="credForm.header_name" class="w-full rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900" :disabled="credForm.auth_type === 'bearer'" placeholder="x-api-key" />
+            </div>
+          </div>
+          <div class="mt-3 grid gap-4 md:grid-cols-2">
+            <div>
+              <label class="field-label">Secret (stored encrypted)</label>
+              <input v-model="credForm.secret" type="password" class="w-full rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900" placeholder="Enter token/key value" />
+            </div>
+            <div class="flex items-end">
+              <Button label="Save credential" icon="pi pi-save" size="small" :loading="credSaving" :disabled="!credForm.name || !credForm.secret" @click="saveCredential" />
+            </div>
+          </div>
+          <p class="mt-2 text-xs text-slate-500">Secret is sent to backend once and stored encrypted. It is never shown after save. For Bearer, enter only the token (without "Bearer ").</p>
+          <div v-if="credentials.length" class="mt-3 text-xs text-slate-500">
+            Saved: 
+            <span v-for="c in credentials" :key="c.id" class="mr-2 inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-1 dark:bg-slate-800">
+              {{ c.name }} ({{ c.auth_type }}, ••••{{ c.secret_hint || '' }})
+              <button class="text-red-500" @click="removeCredential(c.id)">x</button>
+            </span>
           </div>
         </div>
         <div class="mt-4 grid gap-4 sm:grid-cols-4">

@@ -197,10 +197,13 @@ class SafeHttpClient:
         if violation:
             raise OutOfScope(violation)
 
+        merged_headers = dict(self.job.api.headers or {})
+        merged_headers.update(dict(headers or {}))
+
         request = self._client.build_request(
             method,
             url,
-            headers=dict(headers or {}),
+            headers=merged_headers,
             params=dict(params or {}),
             json=json_body,
             data=dict(data or {}) if data is not None else None,

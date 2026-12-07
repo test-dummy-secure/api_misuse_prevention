@@ -11,6 +11,7 @@ class AssessmentRun extends Model
     protected $fillable = [
         'project_id',
         'environment_id',
+        'assessment_credential_id',
         'initiated_by',
         'approved_by',
         'status',
@@ -39,6 +40,11 @@ class AssessmentRun extends Model
     public function environment(): BelongsTo
     {
         return $this->belongsTo(Environment::class);
+    }
+
+    public function credential(): BelongsTo
+    {
+        return $this->belongsTo(AssessmentCredential::class, 'assessment_credential_id');
     }
 
     public function initiator(): BelongsTo

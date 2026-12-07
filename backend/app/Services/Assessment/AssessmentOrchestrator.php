@@ -3,6 +3,7 @@
 namespace App\Services\Assessment;
 
 use App\Models\AssessmentApiItem;
+use App\Models\AssessmentCredential;
 use App\Models\AssessmentResult;
 use App\Models\AssessmentRun;
 use App\Models\DiscoveredApi;
@@ -24,6 +25,7 @@ class AssessmentOrchestrator
         $run = AssessmentRun::create([
             'project_id' => $data['project_id'],
             'environment_id' => $data['environment_id'] ?? null,
+            'assessment_credential_id' => $data['assessment_credential_id'] ?? null,
             'initiated_by' => $actorId,
             'approved_by' => $data['approved'] ? $actorId : null,
             'status' => 'pending',
@@ -72,10 +74,11 @@ class AssessmentOrchestrator
 
         $run->update(['status' => 'running', 'started_at' => now(), 'error_message' => null]);
         $dispatched = 0;
+        $credential = $run->assessment_credential_id ? AssessmentCredential::find($run->assessment_credential_id) : null;
 
         foreach ($run->items()->with('discoveredApi.gatewayConnection')->get() as $item) {
             $item->update(['status' => 'running']);
-            $dispatched += $this->dispatchForItem($run, $item, $scope);
+            $dispatched += $this->dispatchForItem($run, $item, $scope, $credential);
         }
 
         if ($dispatched === 0) {
@@ -112,6 +115,7 @@ class AssessmentOrchestrator
         $run->update(['status' => 'running', 'started_at' => now(), 'completed_at' => null, 'error_message' => null]);
         $scope = is_array($run->scope) ? $run->scope : [];
         $dispatched = 0;
+        $credential = $run->assessment_credential_id ? AssessmentCredential::find($run->assessment_credential_id) : null;
 
         foreach ($run->items()->with('discoveredApi.gatewayConnection')->get() as $item) {
             $failedResults = $item->results()->whereIn('status', ['Failed', 'Inconclusive', 'Blocked', 'Not Tested'])->get();
@@ -119,7 +123,7 @@ class AssessmentOrchestrator
             foreach ($failedResults as $result) {
                 $result->update(['status' => 'Pending', 'executed_at' => null]);
                 $item->update(['status' => 'running']);
-                $this->dispatchResult($run, $item, $result, $scope);
+                $this->dispatchResult($run, $item, $result, $scope, $credential);
                 $dispatched++;
             }
         }
@@ -132,7 +136,7 @@ class AssessmentOrchestrator
         return $run->fresh();
     }
 
-    private function dispatchForItem(AssessmentRun $run, AssessmentApiItem $item, array $scope): int
+    private function dispatchForItem(AssessmentRun $run, AssessmentApiItem $item, array $scope, ?AssessmentCredential $credential = null): int
     {
         $api = $item->discoveredApi;
         if (! $api || $api->status === 'removed_from_gateway') {
@@ -157,7 +161,7 @@ class AssessmentOrchestrator
                 ]
             );
 
-            $this->dispatchResult($run, $item, $result, $scope);
+            $this->dispatchResult($run, $item, $result, $scope, $credential);
             $dispatched++;
         }
 
@@ -216,7 +220,8 @@ class AssessmentOrchestrator
         AssessmentRun $run,
         AssessmentApiItem $item,
         AssessmentResult $result,
-        array $scope
+        array $scope,
+        ?AssessmentCredential $credential = null
     ): void {
         $api = $item->discoveredApi;
         $environment = $run->environment;
@@ -242,6 +247,8 @@ class AssessmentOrchestrator
             ? (str_contains($definition->key, 'active') ? 'active-authorized' : 'passive')
             : 'active-authorized';
 
+        $headers = $this->credentialHeaders($credential);
+
         $payload = [
             'assessment_run_id' => $run->id,
             'assessment_result_id' => $result->id,
@@ -251,10 +258,12 @@ class AssessmentOrchestrator
                 'method' => $method,
                 'url' => $url,
                 'path' => $path,
+                'headers' => $headers,
                 'metadata' => [
                     'environment' => $environment?->slug,
                     'gateway_resource_id' => $api->external_route_id,
                     'engine' => $scope['engine'] ?? 'custom',
+                    'auth_profile' => $credential?->name,
                 ],
             ],
             'test' => [
@@ -283,5 +292,29 @@ class AssessmentOrchestrator
         ];
 
         Redis::rpush('security:jobs', json_encode($payload, JSON_UNESCAPED_SLASHES));
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function credentialHeaders(?AssessmentCredential $credential): array
+    {
+        if (! $credential) {
+            return [];
+        }
+
+        $secret = (string) $credential->secret;
+        if ($secret === '') {
+            return [];
+        }
+
+        $headerName = trim((string) ($credential->header_name ?? ''));
+
+        return match ($credential->auth_type) {
+            'bearer' => ['Authorization' => 'Bearer '.$secret],
+            'basic' => ['Authorization' => 'Basic '.base64_encode($secret)],
+            'api_key_header', 'custom_header' => $headerName !== '' ? [$headerName => $secret] : [],
+            default => [],
+        };
     }
 }

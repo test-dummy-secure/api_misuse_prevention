@@ -10,6 +10,7 @@ use App\Http\Controllers\API\HealthController;
 use App\Http\Controllers\API\InternalWorkerResultController;
 use App\Http\Controllers\API\ProjectController;
 use App\Http\Controllers\API\AssessmentRunController;
+use App\Http\Controllers\API\AssessmentCredentialController;
 use App\Http\Controllers\API\SecurityFindingController;
 use App\Http\Controllers\API\ProjectReportController;
 use Illuminate\Support\Facades\Route;
@@ -61,6 +62,10 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/assessment-runs/{assessmentRun}/start', [AssessmentRunController::class, 'start']);
     Route::post('/assessment-runs/{assessmentRun}/cancel', [AssessmentRunController::class, 'cancel']);
     Route::post('/assessment-runs/{assessmentRun}/retry', [AssessmentRunController::class, 'retry']);
+
+    Route::get('/assessment-credentials', [AssessmentCredentialController::class, 'index']);
+    Route::post('/assessment-credentials', [AssessmentCredentialController::class, 'store']);
+    Route::delete('/assessment-credentials/{credential}', [AssessmentCredentialController::class, 'destroy']);
 
     Route::get('/findings', [SecurityFindingController::class, 'index']);
     Route::patch('/findings/{finding}/status', [SecurityFindingController::class, 'updateStatus']);
