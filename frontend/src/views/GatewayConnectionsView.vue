@@ -479,39 +479,34 @@ function syncToastSeverity(status) {
 }
 
 async function pollSyncRun(connection, syncRunId) {
-  const terminal = new Set(['completed', 'completed_with_warnings', 'failed'])
+  const terminal = new Set(['completed', 'completed_with_warnings', 'failed', 'success'])
   for (let i = 0; i < 60; i++) {
     await new Promise((resolve) => setTimeout(resolve, 2000))
     try {
       const runs = await listSyncRuns(connection.id)
       const run = runs.find((r) => String(r.sync_run_id ?? r.id) === String(syncRunId)) || runs[0]
-      if (run && terminal.has(String(run.status))) {
-        lastSyncResult.value = {
-          connectionId: connection.id,
-          connectionName: connection.name,
-          sync_run_id: syncRunId,
-          status: run.status,
-        }
+      const status = String(run?.status || '').toLowerCase()
+      if (run && terminal.has(status)) {
         await loadConnections({ silent: true })
         if (historyVisible.value && historyConnection.value?.id === connection.id) {
           await loadSyncRuns({ silent: true })
         }
-        const severity = syncToastSeverity(run.status)
+        const severity = syncToastSeverity(status)
         toast.add({
           severity,
           summary: severity === 'error' ? 'Discovery sync failed' : 'Discovery sync completed',
-          detail: `Status: ${titleCase(run.status || 'unknown')} · Sync run ID: ${syncRunId ?? '—'}`,
+          detail: `Status: ${titleCase(status || 'unknown')} · Sync run ID: ${syncRunId ?? '—'}`,
           life: 5000,
         })
-        setTimeout(() => {
-          if (lastSyncResult.value?.sync_run_id === syncRunId) lastSyncResult.value = null
-        }, 4000)
+        lastSyncResult.value = null
         return
       }
     } catch {
       // ignore transient poll errors
     }
   }
+  // fallback: don't leave stale banner forever
+  if (lastSyncResult.value?.sync_run_id === syncRunId) lastSyncResult.value = null
 }
 
 async function handleSync(connection) {
