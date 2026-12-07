@@ -28,6 +28,7 @@ from .models import (
     utc_now,
 )
 from .modules import select_module
+from .modules.base import ModuleOutcome
 from .modules._common import http_failure_outcome
 from .redaction import Redactor
 from .safety import validate_job_safety
@@ -228,6 +229,26 @@ class Runner:
             logger=self.logger,
         )
         try:
+            # Preflight when auth headers/credential were supplied: fail clearly on 401/403.
+            if job.api.headers:
+                try:
+                    preflight = client.request(job.api.method, job.api.url)
+                    if preflight.status_code in (401, 403):
+                        outcome = ModuleOutcome(
+                            status=Status.BLOCKED,
+                            classification=FindingClassification.INCONCLUSIVE,
+                            severity=Severity.INFORMATIONAL,
+                            summary="authentication preflight failed (credential missing/invalid for target API)",
+                            reason=f"Preflight returned HTTP {preflight.status_code} with supplied auth headers.",
+                        )
+                        requests_sent = budget.sent
+                        finished_at = utc_now()
+                        result = self._result(job, status=outcome.status, classification=outcome.classification, severity=outcome.severity, summary=outcome.summary, impact=outcome.impact, recommendation=outcome.recommendation, reason=outcome.reason, evidence=outcome.evidence, started_at=started_at, finished_at=finished_at, requests_sent=requests_sent, redactor=redactor)
+                        return [result]
+                except Exception:
+                    # Fall back to normal module execution; module will report inconclusive/blocked as needed.
+                    pass
+
             applicable, reason = module.applies(ctx)
             if not applicable:
                 outcome = self._not_applicable(job, reason)
