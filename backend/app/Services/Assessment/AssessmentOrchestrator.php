@@ -258,7 +258,7 @@ class AssessmentOrchestrator
                 'method' => $method,
                 'url' => $url,
                 'path' => $path,
-                'headers' => $headers,
+                'headers' => $headers !== [] ? $headers : (object) [],
                 'metadata' => [
                     'environment' => $environment?->slug,
                     'gateway_resource_id' => $api->external_route_id,
