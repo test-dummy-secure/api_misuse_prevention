@@ -197,6 +197,11 @@ async function createRun() {
       rate_limit_per_second: rateLimit.value,
     })
     await loadRuns()
+    apiIds.value = []
+    credentialId.value = null
+    approved.value = false
+    allowHttp.value = false
+    showCredentialForm.value = false
     toast.add({ severity: 'success', summary: 'Assessment created', detail: `Run #${run.id} is ready.`, life: 4000 })
   } catch (error) {
     toast.add({ severity: 'error', summary: 'Create failed', detail: getErrorMessage(error), life: 6000 })
