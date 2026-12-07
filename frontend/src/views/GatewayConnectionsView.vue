@@ -61,6 +61,12 @@ const form = reactive({
   management_url: '',
   auth_type: 'api_key',
   api_key: '',
+  access_key_id: '',
+  secret_access_key: '',
+  session_token: '',
+  region: 'ap-south-1',
+  api_id: '',
+  stage: '$default',
   project_id: null,
   environment_id: null,
 })
@@ -77,17 +83,57 @@ const historyError = ref('')
 
 const gatewayCapabilities = ref([])
 const gatewayTypeOptions = ref([{ label: 'Apache APISIX', value: 'apisix', implemented: true, status: 'implemented' }])
-const authTypeOptions = [{ label: 'API key (X-API-KEY)', value: 'api_key' }]
+
+function authTypeOptionsFor(type) {
+  if (type === 'aws_api_gateway') {
+    return [{ label: 'AWS Access Key (SigV4)', value: 'aws_access_key' }]
+  }
+  return [{ label: 'API key (X-API-KEY)', value: 'api_key' }]
+}
+
+function isAwsType(type = form.type) {
+  return type === 'aws_api_gateway'
+}
 
 watch(createVisible, (visible) => {
   if (!visible) {
     form.api_key = ''
+    form.access_key_id = ''
+    form.secret_access_key = ''
+    form.session_token = ''
     createError.value = ''
     editingId.value = null
     pendingEnvironmentId.value = null
   }
   apiKeyReadonly.value = true
 })
+
+watch(
+  () => form.type,
+  (type) => {
+    const options = authTypeOptionsFor(type)
+    form.auth_type = options[0]?.value || 'api_key'
+    if (type === 'aws_api_gateway') {
+      if (!form.management_url || form.management_url.includes('apisix')) {
+        form.management_url = form.region ? `https://apigateway.${form.region}.amazonaws.com` : ''
+      }
+      if (!form.stage) form.stage = '$default'
+      if (!form.region) form.region = 'ap-south-1'
+    }
+  },
+)
+
+watch(
+  () => form.region,
+  (region) => {
+    if (isAwsType() && region) {
+      const derived = `https://apigateway.${region}.amazonaws.com`
+      if (!form.management_url || form.management_url.startsWith('https://apigateway.')) {
+        form.management_url = derived
+      }
+    }
+  },
+)
 
 watch(
   () => form.project_id,
@@ -225,8 +271,14 @@ function openCreateDialog() {
   form.name = ''
   form.type = gatewayTypeOptions.value.find((o) => o.implemented)?.value || 'apisix'
   form.management_url = ''
-  form.auth_type = 'api_key'
+  form.auth_type = authTypeOptionsFor(form.type)[0]?.value || 'api_key'
   form.api_key = ''
+  form.access_key_id = ''
+  form.secret_access_key = ''
+  form.session_token = ''
+  form.region = 'ap-south-1'
+  form.api_id = ''
+  form.stage = '$default'
   form.project_id = null
   form.environment_id = null
   formEnvironments.value = []
@@ -240,8 +292,15 @@ async function openEditDialog(connection) {
   form.name = connection.name || ''
   form.type = connection.type || 'apisix'
   form.management_url = connection.management_url || ''
-  form.auth_type = connection.auth_type || 'api_key'
+  form.auth_type = connection.auth_type || (isAwsType(connection.type) ? 'aws_access_key' : 'api_key')
   form.api_key = ''
+  form.access_key_id = ''
+  form.secret_access_key = ''
+  form.session_token = ''
+  const settings = connection.settings || {}
+  form.region = settings.region || 'ap-south-1'
+  form.api_id = settings.api_id || ''
+  form.stage = settings.stage || '$default'
   formEnvironments.value = []
   form.environment_id = null
   pendingEnvironmentId.value = connection.environment_id ?? null
@@ -273,7 +332,7 @@ async function submitConnection() {
     createError.value = 'Connection name is required.'
     return
   }
-  if (!form.management_url.trim()) {
+  if (!isAwsType() && !form.management_url.trim()) {
     createError.value = 'Management URL is required.'
     return
   }
@@ -285,9 +344,27 @@ async function submitConnection() {
     createError.value = 'Select an environment.'
     return
   }
-  if (!editingId.value && !form.api_key.trim()) {
+  if (!isAwsType() && !editingId.value && !form.api_key.trim()) {
     createError.value = 'API key is required for APISIX Admin API authentication.'
     return
+  }
+  if (isAwsType()) {
+    if (!form.region.trim()) {
+      createError.value = 'AWS region is required.'
+      return
+    }
+    if (!form.api_id.trim()) {
+      createError.value = 'AWS API ID is required.'
+      return
+    }
+    if (!editingId.value && !form.access_key_id.trim()) {
+      createError.value = 'AWS access key ID is required.'
+      return
+    }
+    if (!editingId.value && !form.secret_access_key.trim()) {
+      createError.value = 'AWS secret access key is required.'
+      return
+    }
   }
 
   creating.value = true
@@ -295,12 +372,23 @@ async function submitConnection() {
     const payload = {
       name: form.name.trim(),
       type: form.type,
-      management_url: form.management_url.trim(),
+      management_url: form.management_url.trim() || (isAwsType() ? `https://apigateway.${form.region.trim()}.amazonaws.com` : ''),
       auth_type: form.auth_type,
       project_id: form.project_id,
       environment_id: form.environment_id,
     }
-    if (form.api_key.trim()) {
+
+    if (isAwsType()) {
+      payload.settings = {
+        region: form.region.trim(),
+        api_id: form.api_id.trim(),
+        stage: form.stage.trim() || '$default',
+        protocol_type: 'http_v2',
+      }
+      if (form.access_key_id.trim()) payload.access_key_id = form.access_key_id.trim()
+      if (form.secret_access_key.trim()) payload.secret_access_key = form.secret_access_key
+      if (form.session_token.trim()) payload.session_token = form.session_token
+    } else if (form.api_key.trim()) {
       payload.api_key = form.api_key
     }
 
@@ -527,7 +615,7 @@ useAutoRefresh(() => {
       <div>
         <h2 class="page-heading">Gateway Connections</h2>
         <p class="page-subheading">
-          Configure read-only APISIX Admin API access, validate connectivity and run discovery.
+          Configure read-only gateway management access, validate connectivity and run discovery.
         </p>
       </div>
       <div class="flex gap-2">
@@ -676,8 +764,8 @@ useAutoRefresh(() => {
               No gateway connections
             </p>
             <p class="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
-              Add an APISIX Admin API connection to discover routes and services. The API key is
-              stored by the backend and is never returned to this page.
+              Add a gateway management connection (APISIX or AWS API Gateway) to discover routes.
+              Credentials are stored encrypted by the backend and never returned to this page.
             </p>
             <Button
               label="Add gateway connection"
@@ -756,7 +844,7 @@ useAutoRefresh(() => {
             <Select
               v-model="form.auth_type"
               input-id="auth-type"
-              :options="authTypeOptions"
+              :options="authTypeOptionsFor(form.type)"
               option-label="label"
               option-value="value"
               class="w-full"
@@ -766,20 +854,24 @@ useAutoRefresh(() => {
         </div>
 
         <div>
-          <label for="management-url" class="field-label">Management URL</label>
+          <label for="management-url" class="field-label">Management URL <span v-if="isAwsType()" class="text-slate-400">(optional)</span></label>
           <InputText
             id="management-url"
             v-model="form.management_url"
             class="w-full font-mono"
-            placeholder="http://apisix-admin:9180"
+            :placeholder="isAwsType() ? 'https://apigateway.ap-south-1.amazonaws.com' : 'http://apisix-admin:9180'"
             autocomplete="off"
             name="gateway-management-url"
             :disabled="creating"
           />
-          <p class="field-hint">Read-only APISIX Admin API base URL. No gateway traffic is proxied.</p>
+          <p class="field-hint">
+            {{ isAwsType()
+              ? 'AWS control-plane endpoint (auto-derived from region). No gateway traffic is proxied.'
+              : 'Read-only APISIX Admin API base URL. No gateway traffic is proxied.' }}
+          </p>
         </div>
 
-        <div>
+        <div v-if="!isAwsType()">
           <label for="api-key" class="field-label">API key <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
           <Password
             v-model="form.api_key"
@@ -798,6 +890,69 @@ useAutoRefresh(() => {
             {{ editingId ? 'Only enter a new key if you want to replace the stored credential.' : 'Sent once to the backend and stored encrypted. It is never displayed after save.' }}
           </p>
         </div>
+
+        <template v-else>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="aws-region" class="field-label">AWS region</label>
+              <InputText id="aws-region" v-model="form.region" class="w-full font-mono" placeholder="ap-south-1" :disabled="creating" />
+            </div>
+            <div>
+              <label for="aws-api-id" class="field-label">API ID</label>
+              <InputText id="aws-api-id" v-model="form.api_id" class="w-full font-mono" placeholder="e.g. abcd1234ef" :disabled="creating" />
+            </div>
+          </div>
+          <div>
+            <label for="aws-stage" class="field-label">Stage</label>
+            <InputText id="aws-stage" v-model="form.stage" class="w-full font-mono" placeholder="$default" :disabled="creating" />
+            <p class="field-hint">HTTP API stage name (default: <code>$default</code>).</p>
+          </div>
+          <div>
+            <label for="aws-access-key" class="field-label">Access Key ID <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
+            <InputText
+              id="aws-access-key"
+              v-model="form.access_key_id"
+              class="w-full font-mono"
+              autocomplete="off"
+              name="aws-access-key-id"
+              :placeholder="editingId ? 'Leave blank to keep existing' : 'e.g. AKIAIOSFODNN7EXAMPLE'"
+              :disabled="creating"
+            />
+          </div>
+          <div>
+            <label for="aws-secret-key" class="field-label">Secret Access Key <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
+            <Password
+              v-model="form.secret_access_key"
+              input-id="aws-secret-key"
+              name="aws-secret-access-key"
+              :feedback="false"
+              toggle-mask
+              autocomplete="new-password"
+              :placeholder="editingId ? 'Leave blank to keep existing' : 'e.g. wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'"
+              class="w-full"
+              input-class="w-full"
+              :disabled="creating"
+              :pt="{ pcInputText: { root: { readonly: apiKeyReadonly, onFocus: () => { apiKeyReadonly = false } } } }"
+            />
+          </div>
+          <div>
+            <label for="aws-session-token" class="field-label">Session Token <span class="text-slate-400">(optional)</span></label>
+            <Password
+              v-model="form.session_token"
+              input-id="aws-session-token"
+              name="aws-session-token"
+              :feedback="false"
+              toggle-mask
+              autocomplete="new-password"
+              :placeholder="editingId ? 'Leave blank to keep existing' : 'e.g. IQoJb3JpZ2luX2VjE... (temporary only)'"
+              class="w-full"
+              input-class="w-full"
+              :disabled="creating"
+              :pt="{ pcInputText: { root: { readonly: apiKeyReadonly, onFocus: () => { apiKeyReadonly = false } } } }"
+            />
+            <p class="field-hint">Credentials are stored encrypted and never displayed after save. Use read-only IAM permissions (apigateway:GET).</p>
+          </div>
+        </template>
 
         <div class="grid gap-4 sm:grid-cols-2">
           <div>

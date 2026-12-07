@@ -78,6 +78,10 @@ class DiscoveryService
 
         try {
             $adapter = $this->adapters->forConnection($connection);
+            $capability = $this->adapters->capability((string) $connection->type);
+            $resourceTypes = $capability?->resourceTypes ?? ['routes', 'services', 'upstreams'];
+            $optionalTypes = array_values(array_filter($resourceTypes, static fn ($type) => $type !== 'routes'));
+
             $routeRaw = $adapter->fetchResources($connection, 'routes');
             $routes = $this->normalizeMany($adapter, $routeRaw, 'routes');
 
@@ -88,38 +92,33 @@ class DiscoveryService
             $stats['routes_fetched'] = count($routes);
 
             $services = [];
-            $serviceRaw = [];
-            $servicesFetched = false;
-
-            try {
-                $serviceRaw = $adapter->fetchResources($connection, 'services');
-                $services = $this->normalizeMany($adapter, $serviceRaw, 'services');
-                $servicesFetched = true;
-                $stats['services_fetched'] = count($services);
-            } catch (GatewayException $exception) {
-                $warnings[] = 'services: '.$this->safeMessage($connection, $exception->getMessage());
-            }
-
             $upstreams = [];
-            $upstreamRaw = [];
-            $upstreamsFetched = false;
+            $fetchedOptional = [];
 
-            try {
-                $upstreamRaw = $adapter->fetchResources($connection, 'upstreams');
-                $upstreams = $this->normalizeMany($adapter, $upstreamRaw, 'upstreams');
-                $upstreamsFetched = true;
-                $stats['upstreams_fetched'] = count($upstreams);
-            } catch (GatewayException $exception) {
-                $warnings[] = 'upstreams: '.$this->safeMessage($connection, $exception->getMessage());
+            foreach ($optionalTypes as $resourceType) {
+                try {
+                    $raw = $adapter->fetchResources($connection, $resourceType);
+                    $normalized = $this->normalizeMany($adapter, $raw, $resourceType);
+                    $fetchedOptional[$resourceType] = $normalized;
+                    $stats[$resourceType.'_fetched'] = count($normalized);
+
+                    if ($resourceType === 'services') {
+                        $services = $normalized;
+                    }
+                    if ($resourceType === 'upstreams') {
+                        $upstreams = $normalized;
+                    }
+                } catch (GatewayException $exception) {
+                    $warnings[] = $resourceType.': '.$this->safeMessage($connection, $exception->getMessage());
+                }
             }
 
             $routeResources = $this->persistGatewayResources($connection, 'routes', $routes, $now, $stats);
-            $serviceResources = $servicesFetched
-                ? $this->persistGatewayResources($connection, 'services', $services, $now, $stats)
-                : null;
-            $upstreamResources = $upstreamsFetched
-                ? $this->persistGatewayResources($connection, 'upstreams', $upstreams, $now, $stats)
-                : null;
+
+            foreach ($fetchedOptional as $resourceType => $normalized) {
+                $resources = $this->persistGatewayResources($connection, $resourceType, $normalized, $now, $stats);
+                $this->markRemovedGatewayResources($connection, $resourceType, array_keys($resources), $now);
+            }
 
             $serviceMap = $this->keyByExternalId($services);
             $upstreamMap = $this->keyByExternalId($upstreams);
@@ -135,14 +134,6 @@ class DiscoveryService
             );
 
             $this->markRemovedGatewayResources($connection, 'routes', array_keys($routeResources), $now);
-
-            if ($serviceResources !== null) {
-                $this->markRemovedGatewayResources($connection, 'services', array_keys($serviceResources), $now);
-            }
-
-            if ($upstreamResources !== null) {
-                $this->markRemovedGatewayResources($connection, 'upstreams', array_keys($upstreamResources), $now);
-            }
 
             $stats['warnings'] = $warnings;
             $status = $warnings === [] ? 'completed' : 'completed_with_warnings';

@@ -236,7 +236,7 @@ class SafeHttpClient:
                 f"request failed: {type(exc).__name__}"
             ) from exc
 
-        with response:
+        try:
             status_code = response.status_code
             response_headers = dict(response.headers)
             set_cookie_headers = response.headers.get_list("set-cookie")
@@ -263,6 +263,8 @@ class SafeHttpClient:
                 raise WorkerHttpError(
                     f"response read failed: {type(exc).__name__}"
                 ) from exc
+        finally:
+            response.close()
 
         elapsed_ms = (time.monotonic() - started) * 1000.0
         text = b"".join(chunks).decode(encoding, errors="replace")

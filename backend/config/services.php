@@ -28,4 +28,9 @@ return [
         'connect_timeout' => (int) env('APISIX_CONNECT_TIMEOUT', 5),
         'page_size' => (int) env('APISIX_PAGE_SIZE', 100),
     ],
+
+    'aws_api_gateway' => [
+        'timeout' => (int) env('AWS_API_GATEWAY_TIMEOUT', 15),
+        'connect_timeout' => (int) env('AWS_API_GATEWAY_CONNECT_TIMEOUT', 5),
+    ],
 ];
