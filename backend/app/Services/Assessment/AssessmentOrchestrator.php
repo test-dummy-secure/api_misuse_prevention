@@ -270,7 +270,7 @@ class AssessmentOrchestrator
                 'key' => $definition->key,
                 'category' => $definition->category,
                 'owasp' => $definition->owasp_refs[0] ?? null,
-                'applicability' => $definition->applicability,
+                'applicability' => is_array($definition->applicability) ? $definition->applicability : (object) [],
             ],
             'scope' => [
                 'allow_hosts' => $allowHosts,
