@@ -27,10 +27,10 @@ class AuthorizationModule(SecurityModule):
         if metadata_bool(ctx, "skip_authorization", "skip_bfla"):
             return False, "authorization checks disabled by job metadata"
         if not ctx.primary_credential_available:
-            return False, "authorization checks require a primary credentials_ref"
-        if not self._forbidden_ref(ctx):
+            return False, "authorization checks require a primary credential (selected in assessment)"
+        if not self._has_forbidden(ctx):
             return False, (
-                "no forbidden_credentials_ref supplied; role expectations must be "
+                "no forbidden/low-privilege credential supplied; role expectations must be "
                 "explicit rather than inferred"
             )
         return True, ""
@@ -46,6 +46,12 @@ class AuthorizationModule(SecurityModule):
         )
 
     @staticmethod
+    def _has_forbidden(ctx) -> bool:
+        if bool(getattr(ctx.job.api, "forbidden_headers", None)):
+            return True
+        return bool(AuthorizationModule._forbidden_ref(ctx))
+
+    @staticmethod
     def _severity_for(signals: list[str]) -> Severity:
         if signals:
             return Severity.HIGH
@@ -53,8 +59,9 @@ class AuthorizationModule(SecurityModule):
 
     def run(self, ctx) -> ModuleOutcome:
         forbidden_ref = self._forbidden_ref(ctx)
-        if not forbidden_ref:
-            return not_applicable(ctx, "no explicit forbidden credential was supplied")
+        has_forbidden_headers = bool(getattr(ctx.job.api, "forbidden_headers", None))
+        if not forbidden_ref and not has_forbidden_headers:
+            return not_applicable(ctx, "no explicit forbidden (low-privilege) credential was supplied")
 
         role_label = first_metadata_string(ctx, "required_role", "expected_role", "role")
         evidence = []
@@ -82,7 +89,10 @@ class AuthorizationModule(SecurityModule):
                     evidence=evidence,
                 )
 
-            probe = ctx.get(credential_ref=forbidden_ref)
+            if forbidden_ref:
+                probe = ctx.get(credential_ref=forbidden_ref)
+            else:
+                probe = ctx.get(use_forbidden=True)
             signals = body_sensitive_signals(probe)
             evidence.append(
                 ctx.evidence_for(

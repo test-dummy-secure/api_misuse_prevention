@@ -66,6 +66,8 @@ class ApiSpec(BaseModel):
     url: str
     path: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
+    secondary_headers: dict[str, str] = Field(default_factory=dict)
+    forbidden_headers: dict[str, str] = Field(default_factory=dict)
     auth_context: str | dict[str, Any] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 

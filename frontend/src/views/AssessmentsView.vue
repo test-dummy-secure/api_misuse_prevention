@@ -41,6 +41,12 @@ const projectId = ref(null)
 const environmentId = ref(null)
 const apiIds = ref([])
 const credentialId = ref(null)
+const secondaryCredentialId = ref(null)
+const forbiddenCredentialId = ref(null)
+const bolaObjectId = ref('')
+const bolaExpectDenied = ref(false)
+const bflaExpectDenied = ref(false)
+const requiredRole = ref('')
 const approved = ref(false)
 const allowHttp = ref(false)
 const maxRequests = ref(20)
@@ -172,6 +178,12 @@ async function projectChanged() {
   environmentId.value = null
   apiIds.value = []
   credentialId.value = null
+  secondaryCredentialId.value = null
+  forbiddenCredentialId.value = null
+  bolaObjectId.value = ''
+  bolaExpectDenied.value = false
+  bflaExpectDenied.value = false
+  requiredRole.value = ''
   environments.value = projectId.value ? await listEnvironments(projectId.value) : []
   if (projectId.value) {
     const data = await listDiscoveredApis({ project_id: projectId.value, per_page: 100 })
@@ -192,6 +204,12 @@ async function createRun() {
       project_id: projectId.value,
       environment_id: environmentId.value,
       assessment_credential_id: credentialId.value,
+      secondary_credential_id: secondaryCredentialId.value,
+      forbidden_credential_id: forbiddenCredentialId.value,
+      bola_object_id: bolaObjectId.value?.trim() || null,
+      bola_expect_denied: !!bolaExpectDenied.value,
+      bfla_expect_denied: !!bflaExpectDenied.value,
+      required_role: requiredRole.value?.trim() || null,
       api_ids: apiIds.value,
       engine: isZapActive ? 'zap' : engine.value,
       test_keys: isZapActive ? ['zap.active_scan'] : undefined,
@@ -202,7 +220,12 @@ async function createRun() {
     })
     await loadRuns()
     apiIds.value = []
-    credentialId.value = null
+    secondaryCredentialId.value = null
+    forbiddenCredentialId.value = null
+    bolaObjectId.value = ''
+    bolaExpectDenied.value = false
+    bflaExpectDenied.value = false
+    requiredRole.value = ''
     approved.value = false
     allowHttp.value = false
     engine.value = 'custom'
@@ -308,12 +331,15 @@ onBeforeUnmount(() => {
 
         <div class="mt-4 grid gap-4 md:grid-cols-2">
           <div>
-            <label class="field-label">Assessment credential (for protected APIs)</label>
+            <label class="field-label">Primary credential (owner/authorized)</label>
             <Dropdown v-model="credentialId" :options="credentials" option-label="name" option-value="id" class="w-full" placeholder="No auth (public APIs)" show-clear :disabled="!projectId" />
-            <p class="mt-1 text-xs text-slate-500">Select a saved credential for auth-protected APIs (Bearer/API key). Leave empty for public APIs.</p>
+            <p class="mt-1 text-xs text-slate-500">Used for protected APIs and as the baseline identity for BOLA/BFLA checks.</p>
           </div>
-          <div class="flex items-end gap-2">
-            <Button :label="showCredentialForm ? 'Close credential form' : 'Add credential'" icon="pi pi-key" size="small" severity="secondary" outlined :disabled="!projectId" @click="showCredentialForm = !showCredentialForm" />
+          <div class="flex flex-col justify-start">
+            <label class="field-label opacity-0" aria-hidden="true">Action</label>
+            <div class="flex items-center gap-2">
+              <Button :label="showCredentialForm ? 'Close credential form' : 'Add credential'" icon="pi pi-key" size="small" severity="secondary" outlined :disabled="!projectId" @click="showCredentialForm = !showCredentialForm" />
+            </div>
           </div>
         </div>
 
@@ -350,6 +376,41 @@ onBeforeUnmount(() => {
             </span>
           </div>
         </div>
+
+        <div v-if="engine !== 'zap' && engine !== 'zap_active'" class="mt-4 rounded-lg border border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900 dark:bg-amber-950/20">
+          <div class="mb-2 text-sm font-medium text-slate-800 dark:text-slate-100">Authorization test context (BOLA / BFLA)</div>
+          <p class="mb-3 text-xs text-slate-600 dark:text-slate-300">Optional, but required to make BOLA/BFLA applicable. The worker will not guess object ownership or role permissions.</p>
+          <div class="grid gap-4 md:grid-cols-2">
+            <div>
+              <label class="field-label">BOLA: secondary (non-owner) credential</label>
+              <Dropdown v-model="secondaryCredentialId" :options="credentials.filter(c => c.id !== credentialId)" option-label="name" option-value="id" class="w-full" placeholder="Select non-owner credential" show-clear :disabled="!projectId" />
+            </div>
+            <div>
+              <label class="field-label">BFLA: forbidden (low-privilege) credential</label>
+              <Dropdown v-model="forbiddenCredentialId" :options="credentials.filter(c => c.id !== credentialId)" option-label="name" option-value="id" class="w-full" placeholder="Select forbidden credential" show-clear :disabled="!projectId" />
+            </div>
+          </div>
+          <div class="mt-3 grid gap-4 md:grid-cols-2">
+            <div>
+              <label class="field-label">BOLA: object ID / marker (for selected endpoint)</label>
+              <input v-model="bolaObjectId" class="w-full rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900" placeholder="e.g. 123 or known object id" :disabled="!projectId" />
+              <div class="mt-2 flex items-center gap-2">
+                <Checkbox v-model="bolaExpectDenied" :binary="true" input-id="bola-denied" />
+                <label for="bola-denied" class="text-xs text-slate-600 dark:text-slate-300">Secondary credential should be denied for this object (explicit)</label>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">BFLA: required role/context label (optional)</label>
+              <input v-model="requiredRole" class="w-full rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900" placeholder="e.g. admin-only endpoint" :disabled="!projectId" />
+              <div class="mt-2 flex items-center gap-2">
+                <Checkbox v-model="bflaExpectDenied" :binary="true" input-id="bfla-denied" />
+                <label for="bfla-denied" class="text-xs text-slate-600 dark:text-slate-300">Forbidden credential should be denied (explicit)</label>
+              </div>
+            </div>
+          </div>
+          <p class="mt-3 text-xs text-slate-500">Tip: BOLA needs owner + non-owner credentials + object ID. BFLA needs allowed + forbidden credentials. Current safe worker mode checks read-only methods (GET/HEAD/OPTIONS).</p>
+        </div>
+
         <div class="mt-4 grid gap-4 sm:grid-cols-4">
           <div>
             <label class="field-label">Max requests</label>

@@ -46,7 +46,7 @@ class TestContext:
 
     @property
     def primary_credential_available(self) -> bool:
-        return bool(self.job.credentials_ref)
+        return bool(self.job.credentials_ref) or bool(getattr(self.job.api, "headers", None))
 
     def check_cancelled(self) -> None:
         self.http.cancel_check()
@@ -90,16 +90,41 @@ class TestContext:
         credential_ref: str | None = None,
         auth_scheme: str | None = None,
         use_primary: bool = False,
+        use_secondary: bool = False,
+        use_forbidden: bool = False,
     ) -> HttpObservation:
         selected_headers: dict[str, str] = {
             str(key): str(value) for key, value in (headers or {}).items()
         }
         self._guard_raw_headers(selected_headers)
 
+        include_api_headers = True
+
         if use_primary:
-            if not self.job.credentials_ref:
-                raise CredentialError("this test requires credentials_ref, but none was supplied")
-            credential_ref = self.job.credentials_ref
+            # Primary auth may be injected as explicit request headers by orchestrator,
+            # or provided as an env-backed credential reference.
+            if self.job.credentials_ref:
+                credential_ref = self.job.credentials_ref
+            elif not getattr(self.job.api, "headers", None):
+                raise CredentialError("this test requires a primary credential, but none was supplied")
+            # When primary headers were injected by orchestrator, they are merged by
+            # the HTTP client by default. No extra action needed here.
+
+        if use_secondary:
+            # Use ONLY secondary identity headers for this probe.
+            include_api_headers = False
+            selected_headers = {}
+            sec = getattr(self.job.api, "secondary_headers", None) or {}
+            for k, v in sec.items():
+                selected_headers[str(k)] = str(v)
+
+        if use_forbidden:
+            # Use ONLY forbidden/low-privilege identity headers for this probe.
+            include_api_headers = False
+            selected_headers = {}
+            forb = getattr(self.job.api, "forbidden_headers", None) or {}
+            for k, v in forb.items():
+                selected_headers[str(k)] = str(v)
 
         if credential_ref:
             name, value = self.credentials.header(
@@ -122,6 +147,7 @@ class TestContext:
             json_body=json_body,
             data=data,
             content=content,
+            include_api_headers=include_api_headers,
         )
 
     def get(self, url: str | None = None, **kwargs: Any) -> HttpObservation:

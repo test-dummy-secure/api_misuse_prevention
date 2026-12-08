@@ -31,9 +31,9 @@ class BolaIdorModule(SecurityModule):
         if metadata_bool(ctx, "skip_bola", "skip_idor"):
             return False, "BOLA/IDOR checks disabled by job metadata"
         if not ctx.primary_credential_available:
-            return False, "BOLA/IDOR checks require a primary credentials_ref"
-        if not self._secondary_ref(ctx):
-            return False, "a second (non-owner) credentials_ref is required"
+            return False, "BOLA/IDOR checks require a primary credential (selected in assessment)"
+        if not self._has_secondary(ctx):
+            return False, "a second (non-owner) credential is required"
         if not metadata_bool(
             ctx,
             "bola_expect_denied",
@@ -58,10 +58,17 @@ class BolaIdorModule(SecurityModule):
             "other_user_credentials_ref",
         )
 
+    @staticmethod
+    def _has_secondary(ctx) -> bool:
+        if bool(getattr(ctx.job.api, "secondary_headers", None)):
+            return True
+        return bool(BolaIdorModule._secondary_ref(ctx))
+
     def run(self, ctx) -> ModuleOutcome:
         secondary_ref = self._secondary_ref(ctx)
-        if not secondary_ref:
-            return not_applicable(ctx, "no secondary credential was supplied")
+        has_secondary_headers = bool(getattr(ctx.job.api, "secondary_headers", None))
+        if not secondary_ref and not has_secondary_headers:
+            return not_applicable(ctx, "no secondary (non-owner) credential was supplied")
 
         object_id = first_metadata_string(
             ctx, "object_id", "bola_object_id", "object_marker"
@@ -92,7 +99,11 @@ class BolaIdorModule(SecurityModule):
                     evidence=evidence,
                 )
 
-            probe = ctx.get(credential_ref=secondary_ref)
+            if secondary_ref:
+                probe = ctx.get(credential_ref=secondary_ref)
+            else:
+                # Use injected secondary headers (no primary auth headers).
+                probe = ctx.get(use_secondary=True)
             signals = body_sensitive_signals(probe)
             evidence.append(
                 ctx.evidence_for(

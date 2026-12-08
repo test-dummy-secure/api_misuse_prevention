@@ -185,6 +185,7 @@ class SafeHttpClient:
         json_body: Any = None,
         data: Mapping[str, Any] | None = None,
         content: bytes | str | None = None,
+        include_api_headers: bool = True,
     ) -> HttpObservation:
         method = method.strip().upper()
         if not is_read_only_method(method):
@@ -197,7 +198,7 @@ class SafeHttpClient:
         if violation:
             raise OutOfScope(violation)
 
-        merged_headers = dict(self.job.api.headers or {})
+        merged_headers = dict(self.job.api.headers or {}) if include_api_headers else {}
         merged_headers.update(dict(headers or {}))
 
         request = self._client.build_request(

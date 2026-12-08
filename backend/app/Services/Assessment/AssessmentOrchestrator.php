@@ -37,6 +37,13 @@ class AssessmentOrchestrator
                 'rate_limit_per_second' => $data['rate_limit_per_second'] ?? 2,
                 'max_requests' => $data['max_requests'] ?? 20,
                 'allow_http' => (bool) ($data['allow_http'] ?? false),
+                // Optional explicit context for authorization checks.
+                'secondary_credential_id' => $data['secondary_credential_id'] ?? null,
+                'forbidden_credential_id' => $data['forbidden_credential_id'] ?? null,
+                'bola_object_id' => $data['bola_object_id'] ?? null,
+                'bola_expect_denied' => (bool) ($data['bola_expect_denied'] ?? false),
+                'bfla_expect_denied' => (bool) ($data['bfla_expect_denied'] ?? false),
+                'required_role' => $data['required_role'] ?? null,
             ],
             'approved_at' => $data['approved'] ? now() : null,
         ]);
@@ -75,10 +82,12 @@ class AssessmentOrchestrator
         $run->update(['status' => 'running', 'started_at' => now(), 'error_message' => null]);
         $dispatched = 0;
         $credential = $run->assessment_credential_id ? AssessmentCredential::find($run->assessment_credential_id) : null;
+        $secondaryCredential = !empty($scope['secondary_credential_id']) ? AssessmentCredential::find($scope['secondary_credential_id']) : null;
+        $forbiddenCredential = !empty($scope['forbidden_credential_id']) ? AssessmentCredential::find($scope['forbidden_credential_id']) : null;
 
         foreach ($run->items()->with('discoveredApi.gatewayConnection')->get() as $item) {
             $item->update(['status' => 'running']);
-            $dispatched += $this->dispatchForItem($run, $item, $scope, $credential);
+            $dispatched += $this->dispatchForItem($run, $item, $scope, $credential, $secondaryCredential, $forbiddenCredential);
         }
 
         if ($dispatched === 0) {
@@ -116,6 +125,8 @@ class AssessmentOrchestrator
         $scope = is_array($run->scope) ? $run->scope : [];
         $dispatched = 0;
         $credential = $run->assessment_credential_id ? AssessmentCredential::find($run->assessment_credential_id) : null;
+        $secondaryCredential = !empty($scope['secondary_credential_id']) ? AssessmentCredential::find($scope['secondary_credential_id']) : null;
+        $forbiddenCredential = !empty($scope['forbidden_credential_id']) ? AssessmentCredential::find($scope['forbidden_credential_id']) : null;
 
         foreach ($run->items()->with('discoveredApi.gatewayConnection')->get() as $item) {
             $failedResults = $item->results()->whereIn('status', ['Failed', 'Inconclusive', 'Blocked', 'Not Tested'])->get();
@@ -123,7 +134,7 @@ class AssessmentOrchestrator
             foreach ($failedResults as $result) {
                 $result->update(['status' => 'Pending', 'executed_at' => null]);
                 $item->update(['status' => 'running']);
-                $this->dispatchResult($run, $item, $result, $scope, $credential);
+                $this->dispatchResult($run, $item, $result, $scope, $credential, $secondaryCredential, $forbiddenCredential);
                 $dispatched++;
             }
         }
@@ -209,6 +220,10 @@ class AssessmentOrchestrator
             $applicability = $definition->applicability ?? [];
             $requiredMethods = array_map('strtoupper', $applicability['methods'] ?? []);
             $hasWildcardMethod = in_array('*', $methods, true) || in_array('ANY', $methods, true);
+            // BFLA is commonly tested on privileged read endpoints too; worker is read-only safe mode.
+            if ($definition->key === 'BFLA_FUNCTION_ACCESS' && $requiredMethods !== []) {
+                $requiredMethods = array_values(array_unique(array_merge($requiredMethods, ['GET', 'HEAD', 'OPTIONS'])));
+            }
             if ($requiredMethods !== [] && ! $hasWildcardMethod && array_intersect($requiredMethods, $methods) === []) {
                 return false;
             }
@@ -228,7 +243,9 @@ class AssessmentOrchestrator
         AssessmentApiItem $item,
         AssessmentResult $result,
         array $scope,
-        ?AssessmentCredential $credential = null
+        ?AssessmentCredential $credential = null,
+        ?AssessmentCredential $secondaryCredential = null,
+        ?AssessmentCredential $forbiddenCredential = null
     ): void {
         $api = $item->discoveredApi;
         $environment = $run->environment;
@@ -255,6 +272,30 @@ class AssessmentOrchestrator
             : 'active-authorized';
 
         $headers = $this->credentialHeaders($credential);
+        $secondaryHeaders = $this->credentialHeaders($secondaryCredential);
+        $forbiddenHeaders = $this->credentialHeaders($forbiddenCredential);
+
+        $metadata = [
+            'environment' => $environment?->slug,
+            'gateway_resource_id' => $api->external_route_id,
+            'engine' => $scope['engine'] ?? 'custom',
+            'auth_profile' => $credential?->name,
+        ];
+
+        // Explicit BOLA/BFLA context (no guessing). Only include when provided.
+        if (!empty($scope['bola_object_id'])) {
+            $metadata['object_id'] = (string) $scope['bola_object_id'];
+        }
+        if (!empty($scope['bola_expect_denied'])) {
+            $metadata['bola_expect_denied'] = true;
+            $metadata['object_owned_by_primary'] = true;
+        }
+        if (!empty($scope['bfla_expect_denied'])) {
+            $metadata['bfla_expect_denied'] = true;
+        }
+        if (!empty($scope['required_role'])) {
+            $metadata['required_role'] = (string) $scope['required_role'];
+        }
 
         $payload = [
             'assessment_run_id' => $run->id,
@@ -266,12 +307,9 @@ class AssessmentOrchestrator
                 'url' => $url,
                 'path' => $path,
                 'headers' => $headers !== [] ? $headers : (object) [],
-                'metadata' => [
-                    'environment' => $environment?->slug,
-                    'gateway_resource_id' => $api->external_route_id,
-                    'engine' => $scope['engine'] ?? 'custom',
-                    'auth_profile' => $credential?->name,
-                ],
+                'secondary_headers' => $secondaryHeaders !== [] ? $secondaryHeaders : (object) [],
+                'forbidden_headers' => $forbiddenHeaders !== [] ? $forbiddenHeaders : (object) [],
+                'metadata' => $metadata,
             ],
             'test' => [
                 'key' => $definition->key,
