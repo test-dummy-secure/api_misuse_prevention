@@ -94,9 +94,19 @@ class GatewayAdapterRegistry
             status: 'implemented',
         ), ApisixAdapter::class);
 
+        $this->register('aws_api_gateway', new GatewayCapability(
+            type: 'aws_api_gateway',
+            label: 'AWS API Gateway',
+            description: 'AWS API Gateway HTTP API (v2) discovery for routes, stages, and integrations (read-only management API).',
+            implemented: true,
+            resourceTypes: ['routes', 'stages', 'integrations'],
+            authTypes: ['aws_access_key'],
+            features: ['test_connection', 'sync', 'route_normalization', 'stage_metadata'],
+            status: 'implemented',
+        ), AwsApiGatewayAdapter::class);
+
         $planned = [
             ['kong', 'Kong Gateway', 'Kong Admin API/Konnect services, routes, plugins, consumers.', ['services', 'routes', 'plugins', 'consumers']],
-            ['aws_api_gateway', 'AWS API Gateway', 'AWS REST/HTTP/WebSocket APIs, stages, routes, integrations, authorizers.', ['apis', 'stages', 'routes', 'integrations', 'authorizers']],
             ['azure_apim', 'Azure API Management', 'Azure APIM APIs, operations, products, policies, revisions.', ['apis', 'operations', 'products', 'policies']],
             ['apigee', 'Google Apigee', 'Apigee proxies, products, environments, revisions, deployments.', ['proxies', 'products', 'environments', 'revisions']],
             ['nginx', 'NGINX', 'NGINX/NGINX Plus/ACM management API discovery (capability-dependent).', ['routes', 'services', 'upstreams', 'policies']],

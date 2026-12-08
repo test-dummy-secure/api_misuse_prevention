@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\API\Concerns\EnsuresOwnership;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\AssessmentRunRequest;
+use App\Models\AssessmentCredential;
 use App\Models\AssessmentRun;
 use App\Models\DiscoveredApi;
 use App\Models\Environment;
@@ -27,6 +28,7 @@ class AssessmentRunController extends Controller
         $projectIds = Project::query()->where('owner_id', $request->user()->id)->pluck('id');
         $runs = AssessmentRun::query()
             ->whereIn('project_id', $projectIds)
+            ->with(['project:id,name', 'environment:id,name,slug,base_url', 'items.discoveredApi:id,name,path,methods,status'])
             ->withCount(['items', 'results'])
             ->latest()
             ->paginate((int) $request->integer('per_page', 25));
@@ -44,6 +46,13 @@ class AssessmentRunController extends Controller
             $environment = Environment::findOrFail($data['environment_id']);
             if ((int) $environment->project_id !== (int) $project->id) {
                 throw ValidationException::withMessages(['environment_id' => 'The environment does not belong to the selected project.']);
+            }
+        }
+
+        if (! empty($data['assessment_credential_id'])) {
+            $credential = AssessmentCredential::findOrFail($data['assessment_credential_id']);
+            if ((int) $credential->project_id !== (int) $project->id) {
+                throw ValidationException::withMessages(['assessment_credential_id' => 'The credential does not belong to the selected project.']);
             }
         }
 
@@ -96,6 +105,7 @@ class AssessmentRunController extends Controller
         $run->load([
             'project:id,name',
             'environment:id,name,slug,base_url',
+            'credential:id,project_id,name,auth_type,header_name,secret_hint',
             'items.discoveredApi:id,name,path,methods,status',
             'items.results.testDefinition:id,key,name,category,owasp_refs,severity_default',
         ]);
@@ -104,6 +114,8 @@ class AssessmentRunController extends Controller
             'id' => $run->id,
             'project' => $run->project,
             'environment' => $run->environment,
+            'credential' => $run->credential,
+            'assessment_credential_id' => $run->assessment_credential_id,
             'status' => $run->status,
             'scope' => $run->scope,
             'approved_at' => $run->approved_at?->toIso8601String(),

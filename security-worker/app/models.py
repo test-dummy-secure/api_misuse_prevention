@@ -65,6 +65,7 @@ class ApiSpec(BaseModel):
     method: str = "GET"
     url: str
     path: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
     auth_context: str | dict[str, Any] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -119,7 +120,7 @@ class Scope(BaseModel):
     allow_hosts: list[str] = Field(min_length=1)
     approved_environments: list[str] = Field(default_factory=list)
     rate_limit_per_second: float = Field(default=2.0, ge=0.1, le=100.0)
-    timeout_seconds: float = Field(default=15.0, ge=1.0, le=120.0)
+    timeout_seconds: float = Field(default=15.0, ge=1.0, le=600.0)
     max_requests: int = Field(default=20, ge=1, le=500)
     require_explicit_approval: bool = True
     # Optional safety escape hatch for authorized local HTTP targets.
@@ -248,4 +249,7 @@ class Result(BaseModel):
     requests_sent: int = Field(default=0, ge=0)
     # Additive fields for operator context; safe for older consumers to ignore.
     test_key: str | None = None
+    test_name: str | None = None
+    test_description: str | None = None
+    owasp_refs: list[str] = Field(default_factory=list)
     reason: str | None = None

@@ -9,6 +9,7 @@ import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import { getDashboardSummary } from '../services/dashboard'
 import { formatDateTime, getErrorMessage, titleCase } from '../services/helpers'
 
@@ -90,25 +91,28 @@ function activityWhen(row) {
   return formatDateTime(row.created_at || row.occurred_at || row.timestamp || row.at)
 }
 
-async function loadSummary() {
-  loading.value = true
+async function loadSummary({ silent = false } = {}) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     summary.value = await getDashboardSummary()
   } catch (requestError) {
     error.value = getErrorMessage(requestError, 'Unable to load the dashboard summary.')
-    toast.add({
-      severity: 'error',
-      summary: 'Dashboard unavailable',
-      detail: error.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Dashboard unavailable',
+        detail: error.value,
+        life: 6000,
+      })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
-onMounted(loadSummary)
+onMounted(() => loadSummary())
+useAutoRefresh(() => loadSummary({ silent: true }))
 </script>
 
 <template>
@@ -120,28 +124,10 @@ onMounted(loadSummary)
           Live assessment coverage from your projects, gateways and API inventory.
         </p>
       </div>
-      <Button
-        label="Refresh"
-        icon="pi pi-refresh"
-        severity="secondary"
-        outlined
-        :loading="loading"
-        @click="loadSummary"
-      />
     </div>
 
     <Message v-if="error" severity="error" :closable="false">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          icon="pi pi-refresh"
-          size="small"
-          severity="danger"
-          text
-          @click="loadSummary"
-        />
-      </div>
+      <span>{{ error }}</span>
     </Message>
 
     <div v-if="loading && !summary" class="surface-card flex items-center justify-center py-24">
@@ -162,7 +148,7 @@ onMounted(loadSummary)
           <template #content>
             <div class="flex items-start justify-between gap-3">
               <div
-                class="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                class="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-brand-50 to-cyan-50 text-brand-600 ring-1 ring-brand-100/80 dark:from-brand-500/10 dark:to-cyan-500/10 dark:text-cyan-300 dark:ring-brand-500/20"
               >
                 <i :class="[card.icon, 'text-base']"></i>
               </div>
@@ -175,7 +161,7 @@ onMounted(loadSummary)
             <p class="mt-4 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
               {{ metricValue(card.key) }}
             </p>
-            <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            <p class="mt-1.5 text-sm font-medium text-slate-500 dark:text-slate-400">
               {{ card.label }}
             </p>
           </template>

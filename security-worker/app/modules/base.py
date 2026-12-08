@@ -29,6 +29,7 @@ class ModuleOutcome:
     evidence: list[Evidence] = field(default_factory=list)
     reason: str | None = None
     assertions: list[dict[str, Any]] = field(default_factory=list)
+    extra_results: list[Any] = field(default_factory=list)
 
 
 class SecurityModule(ABC):

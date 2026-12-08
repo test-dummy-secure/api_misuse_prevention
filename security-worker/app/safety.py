@@ -132,9 +132,10 @@ def validate_job_safety(job: Job) -> list[str]:
     """Return all reasons the job must be blocked. Empty list means allowed."""
     reasons: list[str] = []
 
-    if job.mode.strip().lower() != "active-authorized":
+    mode = job.mode.strip().lower()
+    if mode not in {"active-authorized", "passive"}:
         reasons.append(
-            "unsupported mode; this worker only runs explicitly authorized active jobs"
+            "unsupported mode; this worker only runs explicitly authorized active or passive jobs"
         )
 
     if job.scope.require_explicit_approval and not job.explicitly_approved:

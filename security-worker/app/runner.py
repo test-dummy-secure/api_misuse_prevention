@@ -28,6 +28,7 @@ from .models import (
     utc_now,
 )
 from .modules import select_module
+from .modules.base import ModuleOutcome
 from .modules._common import http_failure_outcome
 from .redaction import Redactor
 from .safety import validate_job_safety
@@ -73,8 +74,8 @@ class Runner:
         self.redis = redis_client
         self.logger = logger or logging.getLogger(__name__)
 
-    def process_payload(self, payload: Any) -> Result | None:
-        """Parse one raw queue payload and return a publishable result.
+    def process_payload(self, payload: Any) -> list[Result] | None:
+        """Parse one raw queue payload and return publishable results.
 
         Returns ``None`` only when the payload has no usable run/result IDs, in
         which case there is nowhere to attach a result.
@@ -102,9 +103,13 @@ class Runner:
         try:
             job = Job.model_validate(data)
         except ValidationError as exc:
-            return self._validation_failure(data, exc)
+            failure = self._validation_failure(data, exc)
+            return [failure] if failure is not None else None
 
-        return self.run_job(job)
+        result = self.run_job(job)
+        if isinstance(result, list):
+            return result
+        return [result]
 
     def _validation_failure(self, data: dict[str, Any], exc: ValidationError) -> Result | None:
         run_id = data.get("assessment_run_id")
@@ -224,6 +229,26 @@ class Runner:
             logger=self.logger,
         )
         try:
+            # Preflight when auth headers/credential were supplied: fail clearly on 401/403.
+            if job.api.headers:
+                try:
+                    preflight = client.request(job.api.method, job.api.url)
+                    if preflight.status_code in (401, 403):
+                        outcome = ModuleOutcome(
+                            status=Status.BLOCKED,
+                            classification=FindingClassification.INCONCLUSIVE,
+                            severity=Severity.INFORMATIONAL,
+                            summary="authentication preflight failed (credential missing/invalid for target API)",
+                            reason=f"Preflight returned HTTP {preflight.status_code} with supplied auth headers.",
+                        )
+                        requests_sent = budget.sent
+                        finished_at = utc_now()
+                        result = self._result(job, status=outcome.status, classification=outcome.classification, severity=outcome.severity, summary=outcome.summary, impact=outcome.impact, recommendation=outcome.recommendation, reason=outcome.reason, evidence=outcome.evidence, started_at=started_at, finished_at=finished_at, requests_sent=requests_sent, redactor=redactor)
+                        return [result]
+                except Exception:
+                    # Fall back to normal module execution; module will report inconclusive/blocked as needed.
+                    pass
+
             applicable, reason = module.applies(ctx)
             if not applicable:
                 outcome = self._not_applicable(job, reason)
@@ -268,6 +293,31 @@ class Runner:
             result.finding_classification.value,
             result.requests_sent,
         )
+        extra_results = []
+        for extra in getattr(outcome, "extra_results", []) or []:
+            if isinstance(extra, Result):
+                extra_payload = extra.model_copy(update={
+                    "assessment_run_id": job.assessment_run_id,
+                    "assessment_result_id": None,
+                    "assessment_api_item_id": job.assessment_api_item_id,
+                    "started_at": extra.started_at or started_at,
+                    "finished_at": extra.finished_at or finished_at,
+                    "requests_sent": extra.requests_sent or 0,
+                })
+                safe_evidence = [_redact_evidence(redactor, item) for item in (extra_payload.evidence or [])]
+                classification, severity = _clamp(extra_payload.finding_classification, extra_payload.severity, extra_payload.status, safe_evidence)
+                extra_results.append(extra_payload.model_copy(update={
+                    "summary": redactor.redact_text(extra_payload.summary or "")[:8000],
+                    "impact": redactor.redact_text(extra_payload.impact or "")[:8000],
+                    "recommendation": redactor.redact_text(extra_payload.recommendation or "")[:8000],
+                    "reason": redactor.redact_text(extra_payload.reason)[:4000] if extra_payload.reason else None,
+                    "evidence": safe_evidence,
+                    "finding_classification": classification,
+                    "severity": severity,
+                }))
+        if extra_results:
+            # Publish the summary row plus each ZAP alert as its own result row.
+            return [result, *extra_results]
         return result
 
     @staticmethod

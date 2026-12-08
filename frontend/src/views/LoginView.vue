@@ -19,6 +19,8 @@ const form = reactive({
   password: '',
 })
 const formError = ref('')
+const emailError = ref('')
+const passwordError = ref('')
 const submitting = ref(false)
 
 function safeRedirect() {
@@ -29,8 +31,20 @@ function safeRedirect() {
   return '/dashboard'
 }
 
+function extractFieldErrors(error) {
+  const errors = error?.response?.data?.errors
+  if (!errors || typeof errors !== 'object') return {}
+  const out = {}
+  for (const [key, messages] of Object.entries(errors)) {
+    out[key] = Array.isArray(messages) ? messages.join(' ') : String(messages)
+  }
+  return out
+}
+
 async function submit() {
   formError.value = ''
+  emailError.value = ''
+  passwordError.value = ''
 
   if (!form.email.trim() || !form.password) {
     formError.value = 'Enter your email address and password.'
@@ -51,11 +65,18 @@ async function submit() {
     })
     await router.replace(safeRedirect())
   } catch (error) {
-    formError.value = getErrorMessage(error, 'Sign in failed. Check your credentials and try again.')
+    const fieldErrors = extractFieldErrors(error)
+    emailError.value = fieldErrors.email || ''
+    passwordError.value = fieldErrors.password || ''
+
+    if (!emailError.value && !passwordError.value) {
+      formError.value = getErrorMessage(error, 'Sign in failed. Please try again.')
+    }
+
     toast.add({
       severity: 'error',
       summary: 'Sign in failed',
-      detail: formError.value,
+      detail: emailError.value || passwordError.value || formError.value || 'Sign in failed.',
       life: 6000,
     })
   } finally {
@@ -68,13 +89,13 @@ async function submit() {
   <div class="flex min-h-screen bg-slate-100 dark:bg-slate-950">
     <div class="relative hidden w-1/2 overflow-hidden bg-slate-950 lg:flex">
       <div
-        class="absolute inset-0 bg-gradient-to-br from-brand-950 via-slate-950 to-slate-900"
+        class="absolute inset-0 bg-gradient-to-br from-brand-950 via-slate-950 to-cyan-950/70"
       ></div>
       <div
         class="absolute -left-24 top-1/4 h-96 w-96 rounded-full bg-brand-600/20 blur-3xl"
       ></div>
       <div
-        class="absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-cyan-500/10 blur-3xl"
+        class="absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-cyan-500/15 blur-3xl"
       ></div>
 
       <div class="relative z-10 flex w-full flex-col justify-between p-12 xl:p-16">
@@ -165,8 +186,12 @@ async function submit() {
                 autocomplete="email"
                 placeholder="you@example.com"
                 class="w-full"
+                :invalid="!!emailError"
                 :disabled="submitting"
               />
+              <p v-if="emailError" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                {{ emailError }}
+              </p>
             </div>
 
             <div>
@@ -180,8 +205,12 @@ async function submit() {
                 placeholder="Enter your password"
                 class="w-full"
                 input-class="w-full"
+                :invalid="!!passwordError"
                 :disabled="submitting"
               />
+              <p v-if="passwordError" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                {{ passwordError }}
+              </p>
             </div>
 
             <Button

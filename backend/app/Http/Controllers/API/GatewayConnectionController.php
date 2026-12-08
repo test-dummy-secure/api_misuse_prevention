@@ -77,20 +77,23 @@ class GatewayConnectionController extends Controller
         $project = Project::findOrFail($data['project_id']);
         $this->authorizeProjectAccess($request, $project);
 
-        $apiKey = (string) $data['api_key'];
-        unset($data['api_key']);
+        $type = (string) ($data['type'] ?? 'apisix');
+        $authType = (string) ($data['auth_type'] ?? $this->defaultAuthType($type));
+        [$credentials, $keyHint] = $this->extractCredentials($data, $type, $authType, null);
+        $settings = $this->normalizeSettings($type, is_array($data['settings'] ?? null) ? $data['settings'] : []);
+        $managementUrl = $this->resolveManagementUrl($type, $data['management_url'] ?? null, $settings);
 
         $connection = GatewayConnection::create([
             'project_id' => $project->id,
             'environment_id' => $data['environment_id'] ?? null,
-            'type' => $data['type'] ?? 'apisix',
+            'type' => $type,
             'name' => $data['name'],
-            'management_url' => $data['management_url'],
-            'auth_type' => $data['auth_type'] ?? 'api_key',
-            'credentials' => ['api_key' => $apiKey],
-            'key_hint' => Str::substr($apiKey, -4),
+            'management_url' => $managementUrl,
+            'auth_type' => $authType,
+            'credentials' => $credentials,
+            'key_hint' => $keyHint,
             'status' => 'pending',
-            'settings' => $data['settings'] ?? null,
+            'settings' => $settings,
         ]);
 
         $connection->load(['project:id,name', 'environment:id,name'])->loadCount('discoveredApis');
@@ -129,8 +132,14 @@ class GatewayConnectionController extends Controller
             $data['environment_id'] = null;
         }
 
-        $apiKey = isset($data['api_key']) ? (string) $data['api_key'] : null;
-        unset($data['api_key']);
+        $type = (string) ($data['type'] ?? $connection->type ?? 'apisix');
+        $authType = (string) ($data['auth_type'] ?? $connection->auth_type ?? $this->defaultAuthType($type));
+        $existingCredentials = is_array($connection->credentials) ? $connection->credentials : [];
+        [$credentials, $keyHint] = $this->extractCredentials($data, $type, $authType, $existingCredentials);
+
+        $existingSettings = is_array($connection->settings) ? $connection->settings : [];
+        $settings = $this->normalizeSettings($type, array_merge($existingSettings, is_array($data['settings'] ?? null) ? $data['settings'] : []));
+        $managementUrl = $this->resolveManagementUrl($type, $data['management_url'] ?? $connection->management_url, $settings);
 
         $before = $connection->only([
             'project_id',
@@ -144,13 +153,15 @@ class GatewayConnectionController extends Controller
             'settings',
         ]);
 
-        if ($apiKey !== null && $apiKey !== '') {
-            $credentials = $connection->credentials;
-            $credentials = is_array($credentials) ? $credentials : [];
-            $credentials['api_key'] = $apiKey;
+        unset($data['api_key'], $data['access_key_id'], $data['secret_access_key'], $data['session_token']);
+        $data['type'] = $type;
+        $data['auth_type'] = $authType;
+        $data['management_url'] = $managementUrl;
+        $data['settings'] = $settings;
 
+        if ($credentials !== null) {
             $data['credentials'] = $credentials;
-            $data['key_hint'] = Str::substr($apiKey, -4);
+            $data['key_hint'] = $keyHint;
         }
 
         $connection->update($data);
@@ -266,5 +277,110 @@ class GatewayConnectionController extends Controller
             $credentials,
             static fn ($value) => is_string($value) && strlen($value) >= 4
         ));
+    }
+
+    private function defaultAuthType(string $type): string
+    {
+        return match ($type) {
+            'aws_api_gateway' => 'aws_access_key',
+            default => 'api_key',
+        };
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param array<string, mixed>|null $existing
+     * @return array{0: array<string, mixed>|null, 1: string|null}
+     */
+    private function extractCredentials(array $data, string $type, string $authType, ?array $existing): array
+    {
+        if ($type === 'aws_api_gateway' || $authType === 'aws_access_key') {
+            $accessKeyId = trim((string) ($data['access_key_id'] ?? ''));
+            $secretAccessKey = (string) ($data['secret_access_key'] ?? '');
+            $sessionToken = (string) ($data['session_token'] ?? '');
+
+            $hasAny = $accessKeyId !== '' || trim($secretAccessKey) !== '' || trim($sessionToken) !== '';
+            if (! $hasAny) {
+                $existingHint = is_array($existing) ? (string) ($existing['access_key_id'] ?? '') : '';
+
+                return [null, $existingHint !== '' ? Str::substr($existingHint, -4) : null];
+            }
+
+            $merged = is_array($existing) ? $existing : [];
+            if ($accessKeyId !== '') {
+                $merged['access_key_id'] = $accessKeyId;
+            }
+            if (trim($secretAccessKey) !== '') {
+                $merged['secret_access_key'] = $secretAccessKey;
+            }
+            if (array_key_exists('session_token', $data)) {
+                if (trim($sessionToken) !== '') {
+                    $merged['session_token'] = $sessionToken;
+                } else {
+                    unset($merged['session_token']);
+                }
+            }
+
+            $hintSource = (string) ($merged['access_key_id'] ?? $accessKeyId);
+
+            return [$merged, $hintSource !== '' ? Str::substr($hintSource, -4) : null];
+        }
+
+        $apiKey = isset($data['api_key']) ? (string) $data['api_key'] : '';
+        if (trim($apiKey) === '') {
+            return [null, is_string($existing['api_key'] ?? null) ? Str::substr((string) $existing['api_key'], -4) : null];
+        }
+
+        $merged = is_array($existing) ? $existing : [];
+        $merged['api_key'] = $apiKey;
+
+        return [$merged, Str::substr($apiKey, -4)];
+    }
+
+    /**
+     * @param array<string, mixed> $settings
+     * @return array<string, mixed>
+     */
+    private function normalizeSettings(string $type, array $settings): array
+    {
+        if ($type !== 'aws_api_gateway') {
+            return $settings;
+        }
+
+        $normalized = $settings;
+        $normalized['protocol_type'] = 'http_v2';
+        $normalized['region'] = trim((string) ($settings['region'] ?? ''));
+        $normalized['api_id'] = trim((string) ($settings['api_id'] ?? ''));
+        $stage = trim((string) ($settings['stage'] ?? ''));
+        $normalized['stage'] = $stage !== '' ? $stage : '$default';
+
+        if (isset($settings['endpoint'])) {
+            $normalized['endpoint'] = trim((string) $settings['endpoint']);
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param array<string, mixed> $settings
+     */
+    private function resolveManagementUrl(string $type, mixed $managementUrl, array $settings): string
+    {
+        $url = is_string($managementUrl) ? trim($managementUrl) : '';
+
+        if ($url !== '') {
+            return $url;
+        }
+
+        if ($type === 'aws_api_gateway') {
+            $region = trim((string) ($settings['region'] ?? ''));
+            if ($region !== '') {
+                return "https://apigateway.{$region}.amazonaws.com";
+            }
+
+            return 'https://apigateway.amazonaws.com';
+        }
+
+        return $url;
     }
 }

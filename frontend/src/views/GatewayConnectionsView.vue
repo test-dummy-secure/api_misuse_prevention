@@ -12,6 +12,7 @@ import Select from 'primevue/select'
 import Tag from 'primevue/tag'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
+import { useAutoRefresh } from '../composables/useAutoRefresh'
 import {
   createGatewayConnection,
   deleteGatewayConnection,
@@ -20,6 +21,7 @@ import {
   listSyncRuns,
   syncGatewayConnection,
   testGatewayConnection,
+  updateGatewayConnection,
 } from '../services/gateways'
 import { listEnvironments, listProjects } from '../services/projects'
 import {
@@ -45,9 +47,13 @@ const projectsLoading = ref(false)
 const createVisible = ref(false)
 const creating = ref(false)
 const createError = ref('')
+const editingId = ref(null)
+const pendingEnvironmentId = ref(null)
+const apiKeyReadonly = ref(true)
 const formEnvironments = ref([])
 const formEnvironmentsLoading = ref(false)
 const environmentNames = reactive({})
+const loadedEnvProjectIds = new Set()
 
 const form = reactive({
   name: '',
@@ -55,6 +61,12 @@ const form = reactive({
   management_url: '',
   auth_type: 'api_key',
   api_key: '',
+  access_key_id: '',
+  secret_access_key: '',
+  session_token: '',
+  region: 'ap-south-1',
+  api_id: '',
+  stage: '$default',
   project_id: null,
   environment_id: null,
 })
@@ -71,14 +83,57 @@ const historyError = ref('')
 
 const gatewayCapabilities = ref([])
 const gatewayTypeOptions = ref([{ label: 'Apache APISIX', value: 'apisix', implemented: true, status: 'implemented' }])
-const authTypeOptions = [{ label: 'API key (X-API-KEY)', value: 'api_key' }]
+
+function authTypeOptionsFor(type) {
+  if (type === 'aws_api_gateway') {
+    return [{ label: 'AWS Access Key (SigV4)', value: 'aws_access_key' }]
+  }
+  return [{ label: 'API key (X-API-KEY)', value: 'api_key' }]
+}
+
+function isAwsType(type = form.type) {
+  return type === 'aws_api_gateway'
+}
 
 watch(createVisible, (visible) => {
   if (!visible) {
     form.api_key = ''
+    form.access_key_id = ''
+    form.secret_access_key = ''
+    form.session_token = ''
     createError.value = ''
+    editingId.value = null
+    pendingEnvironmentId.value = null
   }
+  apiKeyReadonly.value = true
 })
+
+watch(
+  () => form.type,
+  (type) => {
+    const options = authTypeOptionsFor(type)
+    form.auth_type = options[0]?.value || 'api_key'
+    if (type === 'aws_api_gateway') {
+      if (!form.management_url || form.management_url.includes('apisix')) {
+        form.management_url = form.region ? `https://apigateway.${form.region}.amazonaws.com` : ''
+      }
+      if (!form.stage) form.stage = '$default'
+      if (!form.region) form.region = 'ap-south-1'
+    }
+  },
+)
+
+watch(
+  () => form.region,
+  (region) => {
+    if (isAwsType() && region) {
+      const derived = `https://apigateway.${region}.amazonaws.com`
+      if (!form.management_url || form.management_url.startsWith('https://apigateway.')) {
+        form.management_url = derived
+      }
+    }
+  },
+)
 
 watch(
   () => form.project_id,
@@ -92,6 +147,11 @@ watch(
     formEnvironmentsLoading.value = true
     try {
       formEnvironments.value = await listEnvironments(projectId)
+      if (pendingEnvironmentId.value) {
+        const exists = formEnvironments.value.some((e) => String(e.id) === String(pendingEnvironmentId.value))
+        form.environment_id = exists ? pendingEnvironmentId.value : null
+        pendingEnvironmentId.value = null
+      }
     } catch (requestError) {
       createError.value = getErrorMessage(
         requestError,
@@ -124,37 +184,44 @@ function environmentLabel(row) {
   return '—'
 }
 
-async function loadEnvironmentLabels(rows) {
+async function loadEnvironmentLabels(rows, { force = false } = {}) {
   const projectIds = [
     ...new Set(rows.map((row) => row.project_id).filter((id) => id !== null && id !== undefined)),
-  ]
+  ].filter((id) => force || !loadedEnvProjectIds.has(String(id)))
 
   await Promise.allSettled(
     projectIds.map(async (projectId) => {
-      const environments = await listEnvironments(projectId)
-      environments.forEach((environment) => {
-        environmentNames[environment.id] = environment.name
-      })
+      try {
+        const environments = await listEnvironments(projectId)
+        environments.forEach((environment) => {
+          environmentNames[environment.id] = environment.name
+        })
+        loadedEnvProjectIds.add(String(projectId))
+      } catch {
+        // skip failed project label load; will retry on next force/manual load
+      }
     }),
   )
 }
 
-async function loadConnections() {
-  loading.value = true
+async function loadConnections({ silent = false } = {}) {
+  if (!silent) loading.value = true
   error.value = ''
   try {
     connections.value = await listGatewayConnections()
     void loadEnvironmentLabels(connections.value)
   } catch (requestError) {
     error.value = getErrorMessage(requestError, 'Unable to load gateway connections.')
-    toast.add({
-      severity: 'error',
-      summary: 'Gateway connections unavailable',
-      detail: error.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Gateway connections unavailable',
+        detail: error.value,
+        life: 6000,
+      })
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -199,16 +266,63 @@ async function loadGatewayCapabilities() {
 }
 
 function openCreateDialog() {
+  editingId.value = null
+  pendingEnvironmentId.value = null
   form.name = ''
-  form.type = 'apisix'
+  form.type = gatewayTypeOptions.value.find((o) => o.implemented)?.value || 'apisix'
   form.management_url = ''
-  form.auth_type = 'api_key'
+  form.auth_type = authTypeOptionsFor(form.type)[0]?.value || 'api_key'
   form.api_key = ''
+  form.access_key_id = ''
+  form.secret_access_key = ''
+  form.session_token = ''
+  form.region = 'ap-south-1'
+  form.api_id = ''
+  form.stage = '$default'
   form.project_id = null
   form.environment_id = null
   formEnvironments.value = []
   createError.value = ''
   createVisible.value = true
+}
+
+async function openEditDialog(connection) {
+  editingId.value = connection.id
+  createError.value = ''
+  form.name = connection.name || ''
+  form.type = connection.type || 'apisix'
+  form.management_url = connection.management_url || ''
+  form.auth_type = connection.auth_type || (isAwsType(connection.type) ? 'aws_access_key' : 'api_key')
+  form.api_key = ''
+  form.access_key_id = ''
+  form.secret_access_key = ''
+  form.session_token = ''
+  const settings = connection.settings || {}
+  form.region = settings.region || 'ap-south-1'
+  form.api_id = settings.api_id || ''
+  form.stage = settings.stage || '$default'
+  formEnvironments.value = []
+  form.environment_id = null
+  pendingEnvironmentId.value = connection.environment_id ?? null
+
+  const projectId = connection.project_id ?? null
+  const projectChanged = String(form.project_id) !== String(projectId)
+  form.project_id = projectId
+  createVisible.value = true
+
+  if (!projectChanged && projectId) {
+    formEnvironmentsLoading.value = true
+    try {
+      formEnvironments.value = await listEnvironments(projectId)
+      const exists = formEnvironments.value.some((e) => String(e.id) === String(pendingEnvironmentId.value))
+      form.environment_id = exists ? pendingEnvironmentId.value : null
+      pendingEnvironmentId.value = null
+    } catch (requestError) {
+      createError.value = getErrorMessage(requestError, 'Unable to load environments for the selected project.')
+    } finally {
+      formEnvironmentsLoading.value = false
+    }
+  }
 }
 
 async function submitConnection() {
@@ -218,7 +332,7 @@ async function submitConnection() {
     createError.value = 'Connection name is required.'
     return
   }
-  if (!form.management_url.trim()) {
+  if (!isAwsType() && !form.management_url.trim()) {
     createError.value = 'Management URL is required.'
     return
   }
@@ -230,37 +344,80 @@ async function submitConnection() {
     createError.value = 'Select an environment.'
     return
   }
-  if (!form.api_key.trim()) {
+  if (!isAwsType() && !editingId.value && !form.api_key.trim()) {
     createError.value = 'API key is required for APISIX Admin API authentication.'
     return
+  }
+  if (isAwsType()) {
+    if (!form.region.trim()) {
+      createError.value = 'AWS region is required.'
+      return
+    }
+    if (!form.api_id.trim()) {
+      createError.value = 'AWS API ID is required.'
+      return
+    }
+    if (!editingId.value && !form.access_key_id.trim()) {
+      createError.value = 'AWS access key ID is required.'
+      return
+    }
+    if (!editingId.value && !form.secret_access_key.trim()) {
+      createError.value = 'AWS secret access key is required.'
+      return
+    }
   }
 
   creating.value = true
   try {
-    await createGatewayConnection({
+    const payload = {
       name: form.name.trim(),
       type: form.type,
-      management_url: form.management_url.trim(),
+      management_url: form.management_url.trim() || (isAwsType() ? `https://apigateway.${form.region.trim()}.amazonaws.com` : ''),
       auth_type: form.auth_type,
-      api_key: form.api_key,
       project_id: form.project_id,
       environment_id: form.environment_id,
-    })
+    }
+
+    if (isAwsType()) {
+      payload.settings = {
+        region: form.region.trim(),
+        api_id: form.api_id.trim(),
+        stage: form.stage.trim() || '$default',
+        protocol_type: 'http_v2',
+      }
+      if (form.access_key_id.trim()) payload.access_key_id = form.access_key_id.trim()
+      if (form.secret_access_key.trim()) payload.secret_access_key = form.secret_access_key
+      if (form.session_token.trim()) payload.session_token = form.session_token
+    } else if (form.api_key.trim()) {
+      payload.api_key = form.api_key
+    }
+
+    if (editingId.value) {
+      await updateGatewayConnection(editingId.value, payload)
+      toast.add({
+        severity: 'success',
+        summary: 'Gateway connection updated',
+        detail: 'Connection details were saved.',
+        life: 4000,
+      })
+    } else {
+      await createGatewayConnection(payload)
+      toast.add({
+        severity: 'success',
+        summary: 'Gateway connection created',
+        detail: 'Test the connection before starting discovery.',
+        life: 4000,
+      })
+    }
 
     createVisible.value = false
     form.api_key = ''
-    toast.add({
-      severity: 'success',
-      summary: 'Gateway connection created',
-      detail: 'Test the connection before starting discovery.',
-      life: 4000,
-    })
     await loadConnections()
   } catch (requestError) {
-    createError.value = getErrorMessage(requestError, 'Gateway connection could not be created.')
+    createError.value = getErrorMessage(requestError, editingId.value ? 'Gateway connection could not be updated.' : 'Gateway connection could not be created.')
     toast.add({
       severity: 'error',
-      summary: 'Create connection failed',
+      summary: editingId.value ? 'Update connection failed' : 'Create connection failed',
       detail: createError.value,
       life: 7000,
     })
@@ -321,6 +478,37 @@ function syncToastSeverity(status) {
   return 'success'
 }
 
+async function pollSyncRun(connection, syncRunId) {
+  const terminal = new Set(['completed', 'completed_with_warnings', 'failed', 'success'])
+  for (let i = 0; i < 60; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    try {
+      const runs = await listSyncRuns(connection.id)
+      const run = runs.find((r) => String(r.sync_run_id ?? r.id) === String(syncRunId)) || runs[0]
+      const status = String(run?.status || '').toLowerCase()
+      if (run && terminal.has(status)) {
+        await loadConnections({ silent: true })
+        if (historyVisible.value && historyConnection.value?.id === connection.id) {
+          await loadSyncRuns({ silent: true })
+        }
+        const severity = syncToastSeverity(status)
+        toast.add({
+          severity,
+          summary: severity === 'error' ? 'Discovery sync failed' : 'Discovery sync completed',
+          detail: `Status: ${titleCase(status || 'unknown')} · Sync run ID: ${syncRunId ?? '—'}`,
+          life: 5000,
+        })
+        lastSyncResult.value = null
+        return
+      }
+    } catch {
+      // ignore transient poll errors
+    }
+  }
+  // fallback: don't leave stale banner forever
+  if (lastSyncResult.value?.sync_run_id === syncRunId) lastSyncResult.value = null
+}
+
 async function handleSync(connection) {
   syncingId.value = connection.id
   try {
@@ -331,19 +519,22 @@ async function handleSync(connection) {
       ...result,
     }
 
-    const severity = syncToastSeverity(result?.status)
     toast.add({
-      severity,
-      summary: severity === 'error' ? 'Discovery sync failed' : 'Discovery sync requested',
+      severity: 'info',
+      summary: 'Discovery sync requested',
       detail: `Status: ${titleCase(result?.status || 'unknown')} · Sync run ID: ${
         result?.sync_run_id ?? '—'
       }`,
-      life: severity === 'error' ? 8000 : 6000,
+      life: 3000,
     })
 
     await loadConnections()
     if (historyVisible.value && historyConnection.value?.id === connection.id) {
       await loadSyncRuns()
+    }
+
+    if (result?.sync_run_id) {
+      void pollSyncRun(connection, result.sync_run_id)
     }
   } catch (requestError) {
     toast.add({
@@ -365,22 +556,24 @@ async function openHistory(connection) {
   await loadSyncRuns()
 }
 
-async function loadSyncRuns() {
+async function loadSyncRuns({ silent = false } = {}) {
   if (!historyConnection.value) return
-  historyLoading.value = true
+  if (!silent) historyLoading.value = true
   historyError.value = ''
   try {
     syncRuns.value = await listSyncRuns(historyConnection.value.id)
   } catch (requestError) {
     historyError.value = getErrorMessage(requestError, 'Unable to load sync history.')
-    toast.add({
-      severity: 'error',
-      summary: 'Sync history unavailable',
-      detail: historyError.value,
-      life: 6000,
-    })
+    if (!silent) {
+      toast.add({
+        severity: 'error',
+        summary: 'Sync history unavailable',
+        detail: historyError.value,
+        life: 6000,
+      })
+    }
   } finally {
-    historyLoading.value = false
+    if (!silent) historyLoading.value = false
   }
 }
 
@@ -444,6 +637,10 @@ function selectedGatewayCapability() {
 onMounted(async () => {
   await Promise.allSettled([loadConnections(), loadProjects(), loadGatewayCapabilities()])
 })
+useAutoRefresh(() => {
+  loadConnections({ silent: true })
+  if (historyVisible.value) loadSyncRuns({ silent: true })
+})
 </script>
 
 <template>
@@ -452,34 +649,16 @@ onMounted(async () => {
       <div>
         <h2 class="page-heading">Gateway Connections</h2>
         <p class="page-subheading">
-          Configure read-only APISIX Admin API access, validate connectivity and run discovery.
+          Configure read-only gateway management access, validate connectivity and run discovery.
         </p>
       </div>
       <div class="flex gap-2">
-        <Button
-          label="Refresh"
-          icon="pi pi-refresh"
-          severity="secondary"
-          outlined
-          :loading="loading"
-          @click="loadConnections"
-        />
         <Button label="New connection" icon="pi pi-plus" @click="openCreateDialog" />
       </div>
     </div>
 
     <Message v-if="error" severity="error" :closable="false">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <span>{{ error }}</span>
-        <Button
-          label="Try again"
-          icon="pi pi-refresh"
-          size="small"
-          severity="danger"
-          text
-          @click="loadConnections"
-        />
-      </div>
+      <span>{{ error }}</span>
     </Message>
 
     <Message v-if="lastSyncResult" severity="info" :closable="false">
@@ -591,6 +770,14 @@ onMounted(async () => {
                 @click="openHistory(data)"
               />
               <Button
+                label="Edit"
+                icon="pi pi-pencil"
+                size="small"
+                severity="secondary"
+                text
+                @click="openEditDialog(data)"
+              />
+              <Button
                 icon="pi pi-trash"
                 size="small"
                 severity="danger"
@@ -611,8 +798,8 @@ onMounted(async () => {
               No gateway connections
             </p>
             <p class="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
-              Add an APISIX Admin API connection to discover routes and services. The API key is
-              stored by the backend and is never returned to this page.
+              Add a gateway management connection (APISIX or AWS API Gateway) to discover routes.
+              Credentials are stored encrypted by the backend and never returned to this page.
             </p>
             <Button
               label="Add gateway connection"
@@ -628,7 +815,7 @@ onMounted(async () => {
     <Dialog
       v-model:visible="createVisible"
       modal
-      header="New gateway connection"
+      :header="editingId ? 'Edit gateway connection' : 'New gateway connection'"
       :style="{ width: '38rem' }"
       :breakpoints="{ '768px': '95vw' }"
       :draggable="false"
@@ -646,7 +833,10 @@ onMounted(async () => {
         Create a project with at least one environment before adding a gateway connection.
       </Message>
 
-      <form class="space-y-4" @submit.prevent="submitConnection">
+      <form class="space-y-4" autocomplete="off" @submit.prevent="submitConnection">
+        <!-- Decoy fields to reduce browser autofill of saved login credentials -->
+        <input type="text" name="username" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;height:0;width:0;pointer-events:none" />
+        <input type="password" name="password" autocomplete="current-password" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;height:0;width:0;pointer-events:none" />
         <div>
           <label for="connection-name" class="field-label">Connection name</label>
           <InputText
@@ -688,7 +878,7 @@ onMounted(async () => {
             <Select
               v-model="form.auth_type"
               input-id="auth-type"
-              :options="authTypeOptions"
+              :options="authTypeOptionsFor(form.type)"
               option-label="label"
               option-value="value"
               class="w-full"
@@ -698,34 +888,105 @@ onMounted(async () => {
         </div>
 
         <div>
-          <label for="management-url" class="field-label">Management URL</label>
+          <label for="management-url" class="field-label">Management URL <span v-if="isAwsType()" class="text-slate-400">(optional)</span></label>
           <InputText
             id="management-url"
             v-model="form.management_url"
             class="w-full font-mono"
-            placeholder="http://apisix-admin:9180"
-            :disabled="creating"
-          />
-          <p class="field-hint">Read-only APISIX Admin API base URL. No gateway traffic is proxied.</p>
-        </div>
-
-        <div>
-          <label for="api-key" class="field-label">API key</label>
-          <Password
-            v-model="form.api_key"
-            input-id="api-key"
-            :feedback="false"
-            toggle-mask
-            autocomplete="new-password"
-            placeholder="X-API-KEY value"
-            class="w-full"
-            input-class="w-full"
+            :placeholder="isAwsType() ? 'https://apigateway.ap-south-1.amazonaws.com' : 'http://apisix-admin:9180'"
+            autocomplete="off"
+            name="gateway-management-url"
             :disabled="creating"
           />
           <p class="field-hint">
-            Sent once to the backend and stored encrypted. It is never displayed after save.
+            {{ isAwsType()
+              ? 'AWS control-plane endpoint (auto-derived from region). No gateway traffic is proxied.'
+              : 'Read-only APISIX Admin API base URL. No gateway traffic is proxied.' }}
           </p>
         </div>
+
+        <div v-if="!isAwsType()">
+          <label for="api-key" class="field-label">API key <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
+          <Password
+            v-model="form.api_key"
+            input-id="api-key"
+            name="gateway-api-key-token"
+            :feedback="false"
+            toggle-mask
+            autocomplete="new-password"
+            :placeholder="editingId ? 'Leave blank to keep existing key' : 'X-API-KEY value'"
+            class="w-full"
+            input-class="w-full"
+            :disabled="creating"
+            :pt="{ pcInputText: { root: { readonly: apiKeyReadonly, onFocus: () => { apiKeyReadonly = false } } } }"
+          />
+          <p class="field-hint">
+            {{ editingId ? 'Only enter a new key if you want to replace the stored credential.' : 'Sent once to the backend and stored encrypted. It is never displayed after save.' }}
+          </p>
+        </div>
+
+        <template v-else>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="aws-region" class="field-label">AWS region</label>
+              <InputText id="aws-region" v-model="form.region" class="w-full font-mono" placeholder="ap-south-1" :disabled="creating" />
+            </div>
+            <div>
+              <label for="aws-api-id" class="field-label">API ID</label>
+              <InputText id="aws-api-id" v-model="form.api_id" class="w-full font-mono" placeholder="e.g. abcd1234ef" :disabled="creating" />
+            </div>
+          </div>
+          <div>
+            <label for="aws-stage" class="field-label">Stage</label>
+            <InputText id="aws-stage" v-model="form.stage" class="w-full font-mono" placeholder="$default" :disabled="creating" />
+            <p class="field-hint">HTTP API stage name (default: <code>$default</code>).</p>
+          </div>
+          <div>
+            <label for="aws-access-key" class="field-label">Access Key ID <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
+            <InputText
+              id="aws-access-key"
+              v-model="form.access_key_id"
+              class="w-full font-mono"
+              autocomplete="off"
+              name="aws-access-key-id"
+              :placeholder="editingId ? 'Leave blank to keep existing' : 'e.g. AKIAIOSFODNN7EXAMPLE'"
+              :disabled="creating"
+            />
+          </div>
+          <div>
+            <label for="aws-secret-key" class="field-label">Secret Access Key <span v-if="editingId" class="text-slate-400">(leave blank to keep existing)</span></label>
+            <Password
+              v-model="form.secret_access_key"
+              input-id="aws-secret-key"
+              name="aws-secret-access-key"
+              :feedback="false"
+              toggle-mask
+              autocomplete="new-password"
+              :placeholder="editingId ? 'Leave blank to keep existing' : 'e.g. wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'"
+              class="w-full"
+              input-class="w-full"
+              :disabled="creating"
+              :pt="{ pcInputText: { root: { readonly: apiKeyReadonly, onFocus: () => { apiKeyReadonly = false } } } }"
+            />
+          </div>
+          <div>
+            <label for="aws-session-token" class="field-label">Session Token <span class="text-slate-400">(optional)</span></label>
+            <Password
+              v-model="form.session_token"
+              input-id="aws-session-token"
+              name="aws-session-token"
+              :feedback="false"
+              toggle-mask
+              autocomplete="new-password"
+              :placeholder="editingId ? 'Leave blank to keep existing' : 'e.g. IQoJb3JpZ2luX2VjE... (temporary only)'"
+              class="w-full"
+              input-class="w-full"
+              :disabled="creating"
+              :pt="{ pcInputText: { root: { readonly: apiKeyReadonly, onFocus: () => { apiKeyReadonly = false } } } }"
+            />
+            <p class="field-hint">Credentials are stored encrypted and never displayed after save. Use read-only IAM permissions (apigateway:GET).</p>
+          </div>
+        </template>
 
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
@@ -773,8 +1034,8 @@ onMounted(async () => {
             @click="createVisible = false"
           />
           <Button
-            label="Create connection"
-            icon="pi pi-plus"
+            :label="editingId ? 'Save changes' : 'Create connection'"
+            :icon="editingId ? 'pi pi-check' : 'pi pi-plus'"
             :loading="creating"
             :disabled="creating"
             @click="submitConnection"
@@ -796,29 +1057,11 @@ onMounted(async () => {
           <p class="text-sm text-slate-500 dark:text-slate-400">
             Discovery sync runs returned by the backend for this connection.
           </p>
-          <Button
-            label="Refresh history"
-            icon="pi pi-refresh"
-            size="small"
-            severity="secondary"
-            outlined
-            :loading="historyLoading"
-            @click="loadSyncRuns"
-          />
+
         </div>
 
         <Message v-if="historyError" severity="error" :closable="false">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <span>{{ historyError }}</span>
-            <Button
-              label="Retry"
-              icon="pi pi-refresh"
-              size="small"
-              severity="danger"
-              text
-              @click="loadSyncRuns"
-            />
-          </div>
+          <span>{{ historyError }}</span>
         </Message>
 
         <div v-if="historyLoading && !syncRuns.length" class="flex items-center justify-center py-12">
