@@ -16,6 +16,11 @@ ZAP_RISK_TO_SEVERITY = {
     "2": Severity.MEDIUM,
     "1": Severity.LOW,
     "0": Severity.INFORMATIONAL,
+    "high": Severity.HIGH,
+    "medium": Severity.MEDIUM,
+    "low": Severity.LOW,
+    "informational": Severity.INFORMATIONAL,
+    "info": Severity.INFORMATIONAL,
 }
 
 ZAP_CONFIDENCE_TO_CLASSIFICATION = {
@@ -23,6 +28,11 @@ ZAP_CONFIDENCE_TO_CLASSIFICATION = {
     "2": FindingClassification.POTENTIAL,  # Medium
     "1": FindingClassification.POTENTIAL,  # Low
     "0": FindingClassification.INFORMATIONAL,  # False Positive-ish
+    "high": FindingClassification.POTENTIAL,
+    "medium": FindingClassification.POTENTIAL,
+    "low": FindingClassification.POTENTIAL,
+    "informational": FindingClassification.INFORMATIONAL,
+    "false positive": FindingClassification.INFORMATIONAL,
 }
 
 
@@ -55,6 +65,8 @@ class ZapScanModule(SecurityModule):
             )
 
         started = utc_now()
+        auth_headers = {str(k): str(v) for k, v in (ctx.job.api.headers or {}).items() if v is not None and str(v) != ""}
+        replacer_ids: list[str] = []
         try:
             with httpx.Client(
                 trust_env=False,
@@ -64,11 +76,20 @@ class ZapScanModule(SecurityModule):
                 self._zap_check(client, zap_url, zap_key)
                 ctx.check_cancelled()
 
-                # Access target through ZAP so passive scanner sees it.
-                self._zap_action(client, zap_url, zap_key, "core/action/accessUrl/", {
-                    "url": target,
-                    "followRedirects": "true",
-                })
+                # Best-effort: inject auth headers into ZAP-originated requests (spider/active/passive).
+                for hk, hv in auth_headers.items():
+                    rule_id = self._add_replacer_rule(client, zap_url, zap_key, hk, hv)
+                    if rule_id:
+                        replacer_ids.append(rule_id)
+
+                # Send an authenticated request through ZAP so passive scan sees it.
+                sent = self._send_request_with_headers(client, zap_url, zap_key, ctx.api.method, target, auth_headers)
+                if not sent:
+                    # Fallback: access URL (no custom headers support).
+                    self._zap_action(client, zap_url, zap_key, "core/action/accessUrl/", {
+                        "url": target,
+                        "followRedirects": "true",
+                    })
                 ctx.check_cancelled()
 
                 # Light spider to discover linked resources on same target (bounded).
@@ -83,7 +104,6 @@ class ZapScanModule(SecurityModule):
                     self._wait_passive(client, zap_url, zap_key, ctx, max_seconds=60)
 
                 alerts = self._get_alerts(client, zap_url, zap_key, target)
-
         except Exception as exc:
             return ModuleOutcome(
                 status=Status.INCONCLUSIVE,
@@ -92,6 +112,14 @@ class ZapScanModule(SecurityModule):
                 summary="ZAP scan failed or was interrupted.",
                 reason=f"{type(exc).__name__}: {str(exc)[:500]}",
             )
+        finally:
+            if replacer_ids:
+                try:
+                    with httpx.Client(trust_env=False, timeout=httpx.Timeout(10.0, connect=5.0), headers={"Accept": "application/json"}) as cleanup_client:
+                        for rid in replacer_ids:
+                            self._remove_replacer_rule(cleanup_client, zap_url, zap_key, rid)
+                except Exception:
+                    pass
 
         return self._build_outcome(ctx, alerts, started, is_active)
 
@@ -161,6 +189,60 @@ class ZapScanModule(SecurityModule):
         except Exception:
             return
 
+    def _add_replacer_rule(self, client: httpx.Client, zap_url: str, zap_key: str, header_name: str, header_value: str) -> str | None:
+        # Best-effort: make ZAP add the auth header to requests (spider/active/passive-originated).
+        try:
+            params = {
+                "description": f"sectest-auth-{header_name.lower()}",
+                "enabled": "true",
+                "matchType": "REQ_HEADER",
+                "matchRegex": "false",
+                "matchString": header_name,
+                "replacement": header_value,
+                "initiators": "",
+            }
+            data = self._zap_get(client, zap_url, zap_key, "replacer/action/addRule/", params)
+            # ZAP may not return an id; use description as removable identifier fallback.
+            return str(data.get("id") or params["description"])
+        except Exception:
+            return None
+
+    def _remove_replacer_rule(self, client: httpx.Client, zap_url: str, zap_key: str, rule_id: str) -> None:
+        try:
+            # try by id first, then by description
+            try:
+                self._zap_get(client, zap_url, zap_key, "replacer/action/removeRule/", {"id": rule_id})
+                return
+            except Exception:
+                pass
+            self._zap_get(client, zap_url, zap_key, "replacer/action/removeRule/", {"description": rule_id})
+        except Exception:
+            return
+
+    def _send_request_with_headers(self, client: httpx.Client, zap_url: str, zap_key: str, method: str, url: str, headers: dict[str, str]) -> bool:
+        if not headers:
+            return False
+        header_lines = "".join([f"{k}: {v}\r\n" for k, v in headers.items()])
+        req = f"{method.upper()} {url} HTTP/1.1\r\nHost: {httpx.URL(url).host}\r\n{header_lines}\r\n"
+        # Try common ZAP endpoint names across versions.
+        for path, params in [
+            ("core/action/sendRequest/", {"request": req, "followRedirects": "true"}),
+            ("core/action/sendHarRequest/", {"request": req, "followRedirects": "true"}),
+        ]:
+            try:
+                self._zap_get(client, zap_url, zap_key, path, params)
+                return True
+            except Exception:
+                continue
+        # Final fallback: direct request through ZAP proxy so passive scan can see it.
+        try:
+            proxies = {"http": zap_url, "https": zap_url}
+            with httpx.Client(proxies=proxies, verify=False, follow_redirects=True, timeout=20.0, trust_env=False) as proxied:
+                proxied.request(method.upper(), url, headers=headers)
+            return True
+        except Exception:
+            return False
+
     def _get_alerts(self, client: httpx.Client, zap_url: str, zap_key: str, target: str) -> list[dict[str, Any]]:
         try:
             data = self._zap_get(client, zap_url, zap_key, "core/view/alerts/", {"baseurl": target, "start": "0", "count": "100"})
@@ -190,8 +272,9 @@ class ZapScanModule(SecurityModule):
         sev_order = [Severity.INFORMATIONAL, Severity.LOW, Severity.MEDIUM, Severity.HIGH, Severity.CRITICAL]
 
         for idx, alert in enumerate(alerts[:50]):
-            risk = str(alert.get("riskcode", alert.get("risk", "0")))
-            confidence = str(alert.get("confidence", "1"))
+            risk_raw = alert.get("riskcode", alert.get("risk", "0"))
+            risk = str(risk_raw).strip().lower()
+            confidence = str(alert.get("confidence", "1")).strip().lower()
             severity = ZAP_RISK_TO_SEVERITY.get(risk, Severity.INFORMATIONAL)
             classification = ZAP_CONFIDENCE_TO_CLASSIFICATION.get(confidence, FindingClassification.POTENTIAL)
             if sev_order.index(severity) > sev_order.index(highest):

@@ -96,6 +96,23 @@ class ProjectReportController extends Controller
         $findings = $findingQuery->get();
 
         $severity = $findings->countBy('severity')->sortKeys()->all();
+        $findingsCompact = $findings->map(function ($f) {
+            return [
+                'id' => $f->id,
+                'assessment_result_id' => $f->assessment_result_id,
+                'title' => $f->title,
+                'severity' => $f->severity,
+                'classification' => $f->classification,
+                'status' => $f->status,
+                'api' => $f->discoveredApi?->path ?? $f->discoveredApi?->name,
+                'description' => $f->description,
+                'impact' => $f->impact,
+                'recommendation' => $f->recommendation,
+                'test_key' => $f->assessmentResult?->testDefinition?->key,
+                'test_name' => $f->assessmentResult?->testDefinition?->name,
+                'engine' => str_starts_with((string) ($f->assessmentResult?->testDefinition?->key ?? ''), 'zap.') ? 'zap' : 'custom',
+            ];
+        })->values()->all();
         $completed = 0;
         $applicable = 0;
         $resultDetails = [];
@@ -103,20 +120,227 @@ class ProjectReportController extends Controller
             $results = $run->results()->with(['testDefinition:id,key,name,category', 'apiItem.discoveredApi:id,name,path,methods'])->get();
             $applicable = $results->count();
             $completed = $results->whereIn('status', ['Passed', 'Failed'])->count();
-            $resultDetails = $results->map(fn ($result) => [
-                'id' => $result->id,
-                'test_key' => $result->testDefinition?->key,
-                'test_name' => $result->testDefinition?->name,
-                'api' => $result->apiItem?->discoveredApi?->path,
-                'status' => $result->status,
-                'severity' => $result->severity,
-                'classification' => $result->finding_classification,
-                'summary' => $result->summary,
-                'impact' => $result->impact,
-                'recommendation' => $result->recommendation,
-                'executed_at' => $result->executed_at?->toIso8601String(),
-            ])->values()->all();
+            $resultDetails = $results->map(function ($result) {
+                $evidence = data_get($result->raw_result, 'evidence', []);
+                if (!is_array($evidence)) $evidence = [];
+                return [
+                    'id' => $result->id,
+                    'test_key' => $result->testDefinition?->key,
+                    'test_name' => $result->testDefinition?->name,
+                    'api' => $result->apiItem?->discoveredApi?->path ?? $result->apiItem?->discoveredApi?->name,
+                    'status' => $result->status,
+                    'severity' => $result->severity,
+                    'classification' => $result->finding_classification,
+                    'summary' => $result->summary,
+                    'impact' => $result->impact,
+                    'recommendation' => $result->recommendation,
+                    'reason' => data_get($result->raw_result, 'reason'),
+                    'evidence_count' => count($evidence),
+                    'evidence' => $evidence,
+                    'engine' => str_starts_with((string) ($result->testDefinition?->key ?? ''), 'zap.') ? 'zap' : 'custom',
+                    'executed_at' => optional($result->executed_at)?->toIso8601String(),
+                ];
+            })->all();
         }
+
+        $customResults = array_values(array_filter($resultDetails, fn ($r) => ($r['engine'] ?? 'custom') === 'custom' && !in_array($r['test_key'] ?? '', ['zap.passive_scan','zap.active_scan'], true)));
+        $zapPassiveResults = array_values(array_filter($resultDetails, fn ($r) => ($r['test_key'] ?? '') === 'zap.passive_scan'));
+        $zapActiveResults = array_values(array_filter($resultDetails, fn ($r) => ($r['test_key'] ?? '') === 'zap.active_scan'));
+        $zapResults = array_merge($zapPassiveResults, $zapActiveResults);
+
+        $slimResult = function (array $r): array {
+            return [
+                'id' => $r['id'] ?? null,
+                'test_key' => $r['test_key'] ?? null,
+                'test_name' => $r['test_name'] ?? null,
+                'api' => $r['api'] ?? null,
+                'status' => $r['status'] ?? null,
+                'severity' => $r['severity'] ?? null,
+                'classification' => $r['classification'] ?? null,
+                'summary' => $r['summary'] ?? null,
+                'reason' => $r['reason'] ?? null,
+                'evidence_count' => $r['evidence_count'] ?? 0,
+                'executed_at' => $r['executed_at'] ?? null,
+            ];
+        };
+
+        $zapDeduped = [];
+        foreach ($zapResults as $zr) {
+            $scanLabel = ($zr['test_key'] ?? '') === 'zap.active_scan' ? 'ZAP Active Scan' : 'ZAP Passive Scan';
+            $scanKind = ($zr['test_key'] ?? '') === 'zap.active_scan' ? 'active' : 'passive';
+            $evidence = $zr['evidence'] ?? [];
+            if (!is_array($evidence) || $evidence === []) {
+                $evidence = [[
+                    'type' => 'zap_summary',
+                    'assertions' => [['name' => $zr['test_name'] ?? $zr['test_key'] ?? 'ZAP Alert', 'pluginId' => $zr['test_key'] ?? 'zap', 'risk' => $zr['severity'] ?? 'Informational', 'confidence' => '']],
+                    'metadata' => [],
+                    'request_redacted' => ['method' => 'GET', 'url' => $zr['api'] ?? ''],
+                    'response_redacted' => [],
+                ]];
+            }
+            foreach ($evidence as $ev) {
+                $assertion = is_array($ev['assertions'][0] ?? null) ? $ev['assertions'][0] : [];
+                $plugin = (string) ($assertion['pluginId'] ?? data_get($ev, 'metadata.pluginId', $zr['test_key'] ?? 'zap'));
+                $name = (string) ($assertion['name'] ?? $zr['test_name'] ?? 'ZAP Alert');
+                $risk = (string) ($assertion['risk'] ?? $zr['severity'] ?? 'Informational');
+                $confidence = (string) ($assertion['confidence'] ?? '');
+                $url = (string) (data_get($ev, 'request_redacted.url') ?? $zr['api'] ?? '');
+                $key = strtolower($plugin.'|'.$name.'|'.$url);
+                if (!isset($zapDeduped[$key])) {
+                    $zapDeduped[$key] = [
+                        'plugin_id' => $plugin,
+                        'name' => $name,
+                        'risk' => $risk,
+                        'confidence' => $confidence,
+                        'url' => $url,
+                        'detected_by' => [],
+                        'scan_types' => [],
+                        'evidence' => $ev,
+                    ];
+                }
+                if (!in_array($scanLabel, $zapDeduped[$key]['detected_by'], true)) {
+                    $zapDeduped[$key]['detected_by'][] = $scanLabel;
+                }
+                if (!in_array($scanKind, $zapDeduped[$key]['scan_types'], true)) {
+                    $zapDeduped[$key]['scan_types'][] = $scanKind;
+                }
+            }
+        }
+
+        $zapDeduped = array_values(array_map(function ($f) {
+            $types = $f['scan_types'];
+            $f['source'] = count($types) > 1 ? 'Common (ZAP Passive + ZAP Active)' : (($types[0] ?? 'passive') === 'active' ? 'ZAP Active only' : 'ZAP Passive only');
+            unset($f['scan_types']);
+            return $f;
+        }, $zapDeduped));
+
+        $zapCommon = array_values(array_filter($zapDeduped, fn ($f) => str_starts_with((string) $f['source'], 'Common')));
+        $zapActiveOnly = array_values(array_filter($zapDeduped, fn ($f) => ($f['source'] ?? '') === 'ZAP Active only'));
+        $zapPassiveOnly = array_values(array_filter($zapDeduped, fn ($f) => ($f['source'] ?? '') === 'ZAP Passive only'));
+
+        $customFindings = $findings
+            ->filter(fn ($f) => !str_starts_with((string) ($f->assessmentResult?->testDefinition?->key ?? ''), 'zap.'))
+            ->map(function ($f) {
+                $ev = $f->assessmentResult?->evidence?->map(fn ($e) => [
+                    'type' => $e->type,
+                    'request_redacted' => $e->redacted_request,
+                    'response_redacted' => $e->redacted_response,
+                    'metadata' => $e->metadata,
+                ])->values()->all() ?? [];
+                return [
+                    'id' => $f->id,
+                    'title' => $f->title,
+                    'severity' => $f->severity,
+                    'classification' => $f->classification,
+                    'status' => $f->status,
+                    'api' => $f->discoveredApi?->path ?? $f->discoveredApi?->name,
+                    'description' => $f->description,
+                    'impact' => $f->impact,
+                    'recommendation' => $f->recommendation,
+                    'evidence' => $ev,
+                ];
+            })->values();
+
+        $zapFindingSlim = fn (array $f): array => [
+            'plugin_id' => $f['plugin_id'],
+            'name' => $f['name'],
+            'risk' => $f['risk'],
+            'confidence' => $f['confidence'],
+            'url' => $f['url'],
+            'detected_by' => $f['detected_by'],
+            'source' => $f['source'],
+        ];
+        $zapFindingEvidence = fn (array $f): array => [
+            'plugin_id' => $f['plugin_id'],
+            'name' => $f['name'],
+            'url' => $f['url'],
+            'detected_by' => $f['detected_by'],
+            'evidence' => $f['evidence'],
+        ];
+
+        $hasCustom = count($customResults) > 0 || (($run?->scope['engine'] ?? null) === 'custom');
+        $hasZapPassive = count($zapPassiveResults) > 0;
+        $hasZapActive = count($zapActiveResults) > 0;
+        $hasZap = $hasZapPassive || $hasZapActive;
+
+        $grouped = [];
+
+        if ($hasCustom) {
+            $grouped['custom_security_scan'] = [
+                'label' => 'Custom security scan',
+                'report' => [
+                    'results' => array_map($slimResult, $customResults),
+                ],
+                'findings' => $customFindings->map(fn ($f) => collect($f)->except('evidence')->all())->values(),
+                'evidence' => $customFindings->map(fn ($f) => [
+                    'finding_id' => $f['id'],
+                    'title' => $f['title'],
+                    'api' => $f['api'],
+                    'evidence' => $f['evidence'],
+                ])->values(),
+            ];
+        }
+
+        if ($hasZapPassive && $hasZapActive) {
+            $grouped['zap_common'] = [
+                'label' => 'Common (ZAP Passive + ZAP Active)',
+                'report' => [
+                    'passive_scan' => array_map($slimResult, $zapPassiveResults),
+                    'active_scan' => array_map($slimResult, $zapActiveResults),
+                    'note' => 'Active scan traffic is also analyzed by passive rules, so common header/config findings may appear in both scans. Common findings are shown once below (not duplicated per scan).',
+                ],
+                'findings' => array_map($zapFindingSlim, $zapCommon),
+                'evidence' => array_map($zapFindingEvidence, $zapCommon),
+            ];
+            $grouped['zap_active_only'] = [
+                'label' => 'ZAP Active Scan (only)',
+                'report' => [
+                    'note' => 'Only findings detected by ZAP Active scan and NOT present in common findings are listed here.',
+                    'unique_finding_count' => count($zapActiveOnly),
+                ],
+                'findings' => array_map($zapFindingSlim, $zapActiveOnly),
+                'evidence' => array_map($zapFindingEvidence, $zapActiveOnly),
+            ];
+            $grouped['zap_passive_only'] = [
+                'label' => 'ZAP Passive Scan (only)',
+                'report' => [
+                    'note' => 'Only findings detected by ZAP Passive scan and NOT present in common findings are listed here.',
+                    'unique_finding_count' => count($zapPassiveOnly),
+                ],
+                'findings' => array_map($zapFindingSlim, $zapPassiveOnly),
+                'evidence' => array_map($zapFindingEvidence, $zapPassiveOnly),
+            ];
+        } elseif ($hasZapPassive) {
+            $grouped['zap_passive_scan'] = [
+                'label' => 'ZAP Passive Scan',
+                'report' => [
+                    'results' => array_map($slimResult, $zapPassiveResults),
+                ],
+                'findings' => array_map($zapFindingSlim, $zapDeduped),
+                'evidence' => array_map($zapFindingEvidence, $zapDeduped),
+            ];
+        } elseif ($hasZapActive) {
+            $grouped['zap_active_scan'] = [
+                'label' => 'ZAP Active Scan',
+                'report' => [
+                    'results' => array_map($slimResult, $zapActiveResults),
+                ],
+                'findings' => array_map($zapFindingSlim, $zapDeduped),
+                'evidence' => array_map($zapFindingEvidence, $zapDeduped),
+            ];
+        }
+
+        // Fallback: if nothing was detected (e.g. empty run), keep a single section.
+        if ($grouped === [] && $resultDetails !== []) {
+            $grouped['assessment_results'] = [
+                'label' => 'Assessment results',
+                'report' => ['results' => array_map($slimResult, $resultDetails)],
+                'findings' => $findingsCompact,
+                'evidence' => [],
+            ];
+        }
+
+        $assessmentResultsCompact = array_map($slimResult, $resultDetails);
 
         return [
             'executive_summary' => [
@@ -154,16 +378,18 @@ class ProjectReportController extends Controller
                 'total_applicable_checks' => $applicable,
                 'percentage' => $applicable > 0 ? round(($completed / $applicable) * 100, 2) : 0,
             ],
-            'assessment_results' => $resultDetails,
+            'sections' => $grouped,
+            'assessment_results' => $assessmentResultsCompact,
             'severity_distribution' => $severity,
-            'verified_vulnerabilities' => $findings->where('classification', 'Verified Vulnerability')->values(),
-            'potential_vulnerabilities' => $findings->where('classification', 'Potential Vulnerability')->values(),
-            'findings' => $findings,
+            'verified_vulnerabilities' => array_values(array_filter($findingsCompact, fn ($f) => ($f['classification'] ?? '') === 'Verified Vulnerability')),
+            'potential_vulnerabilities' => array_values(array_filter($findingsCompact, fn ($f) => ($f['classification'] ?? '') === 'Potential Vulnerability')),
+            'findings' => $findingsCompact,
             'limitations' => [
                 'Findings are derived only from completed assessment records.',
                 'Blocked, inconclusive and untested checks do not count as passed.',
                 'Reports do not provide an assurance claim for areas outside the assessment scope.',
                 $run ? 'Discovered API inventory is scoped to APIs selected in the assessment run when available.' : 'No assessment run selected; inventory shows project APIs.',
+                'When engine is "all", use the "sections" field for report grouped by Custom / ZAP Active / ZAP Passive.',
             ],
         ];
     }

@@ -49,6 +49,8 @@ const engine = ref('custom')
 const engineOptions = [
   { label: 'Custom worker checks', value: 'custom' },
   { label: 'OWASP ZAP passive scan', value: 'zap' },
+  { label: 'OWASP ZAP active scan (intrusive)', value: 'zap_active' },
+  { label: 'All scans (Custom + ZAP passive + ZAP active)', value: 'all' },
 ]
 const showCredentialForm = ref(false)
 const credSaving = ref(false)
@@ -185,12 +187,14 @@ async function createRun() {
   if (!projectId.value || apiIds.value.length === 0) return
   loading.value = true
   try {
+    const isZapActive = engine.value === 'zap_active'
     const run = await createAssessmentRun({
       project_id: projectId.value,
       environment_id: environmentId.value,
       assessment_credential_id: credentialId.value,
       api_ids: apiIds.value,
-      engine: engine.value,
+      engine: isZapActive ? 'zap' : engine.value,
+      test_keys: isZapActive ? ['zap.active_scan'] : undefined,
       approved: approved.value,
       allow_http: allowHttp.value,
       max_requests: maxRequests.value,
@@ -201,6 +205,7 @@ async function createRun() {
     credentialId.value = null
     approved.value = false
     allowHttp.value = false
+    engine.value = 'custom'
     showCredentialForm.value = false
     toast.add({ severity: 'success', summary: 'Assessment created', detail: `Run #${run.id} is ready.`, life: 4000 })
   } catch (error) {
@@ -364,6 +369,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <Message v-if="approved" severity="warn" class="mt-4">Only explicitly authorized, in-scope targets will be scanned. ZAP active scans can be intrusive; prefer passive scans unless you have explicit approval.</Message>
+      <Message v-if="engine === 'zap_active' || engine === 'all'" severity="error" class="mt-3">Includes ZAP active scan (intrusive test payloads). Use only on explicitly authorized targets where you have permission.</Message>
         <Button label="Create run" icon="pi pi-plus" class="mt-4" :loading="loading" :disabled="!projectId || apiIds.length === 0" @click="createRun" />
       </template>
     </Card>

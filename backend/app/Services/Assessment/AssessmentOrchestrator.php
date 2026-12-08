@@ -182,6 +182,13 @@ class AssessmentOrchestrator
         if ($engine === 'zap' && $testKeys === []) {
             $query->where('key', 'zap.passive_scan');
         }
+        if ($engine === 'all' && $testKeys === []) {
+            // Run custom checks plus both ZAP scans in one run.
+            $query->where(function ($q) {
+                $q->where('key', 'not like', 'zap.%')
+                  ->orWhereIn('key', ['zap.passive_scan', 'zap.active_scan']);
+            });
+        }
 
         $methods = array_map('strtoupper', $api->methods ?? []);
         $categories = $api->categoryMappings()->with('category')->get()
@@ -195,7 +202,7 @@ class AssessmentOrchestrator
             if ($engine === 'zap' && ! $isZap) {
                 return false;
             }
-            if ($engine !== 'zap' && $isZap && ! in_array($definition->key, $testKeys, true)) {
+            if ($engine === 'custom' && $isZap && ! in_array($definition->key, $testKeys, true)) {
                 return false;
             }
 

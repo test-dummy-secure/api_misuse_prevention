@@ -296,18 +296,27 @@ class Runner:
         extra_results = []
         for extra in getattr(outcome, "extra_results", []) or []:
             if isinstance(extra, Result):
-                safe_evidence = [_redact_evidence(redactor, item) for item in (extra.evidence or [])]
-                classification, severity = _clamp(extra.finding_classification, extra.severity, extra.status, safe_evidence)
-                extra_results.append(extra.model_copy(update={
-                    "summary": redactor.redact_text(extra.summary or "")[:8000],
-                    "impact": redactor.redact_text(extra.impact or "")[:8000],
-                    "recommendation": redactor.redact_text(extra.recommendation or "")[:8000],
-                    "reason": redactor.redact_text(extra.reason)[:4000] if extra.reason else None,
+                extra_payload = extra.model_copy(update={
+                    "assessment_run_id": job.assessment_run_id,
+                    "assessment_result_id": None,
+                    "assessment_api_item_id": job.assessment_api_item_id,
+                    "started_at": extra.started_at or started_at,
+                    "finished_at": extra.finished_at or finished_at,
+                    "requests_sent": extra.requests_sent or 0,
+                })
+                safe_evidence = [_redact_evidence(redactor, item) for item in (extra_payload.evidence or [])]
+                classification, severity = _clamp(extra_payload.finding_classification, extra_payload.severity, extra_payload.status, safe_evidence)
+                extra_results.append(extra_payload.model_copy(update={
+                    "summary": redactor.redact_text(extra_payload.summary or "")[:8000],
+                    "impact": redactor.redact_text(extra_payload.impact or "")[:8000],
+                    "recommendation": redactor.redact_text(extra_payload.recommendation or "")[:8000],
+                    "reason": redactor.redact_text(extra_payload.reason)[:4000] if extra_payload.reason else None,
                     "evidence": safe_evidence,
                     "finding_classification": classification,
                     "severity": severity,
                 }))
         if extra_results:
+            # Publish the summary row plus each ZAP alert as its own result row.
             return [result, *extra_results]
         return result
 
