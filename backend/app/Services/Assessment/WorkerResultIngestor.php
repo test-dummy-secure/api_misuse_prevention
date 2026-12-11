@@ -22,6 +22,15 @@ class WorkerResultIngestor
         'Configuration Weakness',
     ];
 
+    private const TERMINAL_STATUSES = [
+        'Passed',
+        'Failed',
+        'Inconclusive',
+        'Blocked',
+        'Not Applicable',
+        'Not Tested',
+    ];
+
     public function __construct(
         private readonly AuditService $audit,
         private readonly RedactionService $redaction,
@@ -31,7 +40,7 @@ class WorkerResultIngestor
     /**
      * Persist a worker result, its finding (when applicable) and redacted evidence.
      *
-     * @return array{assessment_result_id: int, finding_id: int|null}
+     * @return array{assessment_result_id: int, finding_id: int|null, duplicate?: bool}
      */
     public function ingest(array $payload, ?int $actorId = null): array
     {
@@ -48,6 +57,28 @@ class WorkerResultIngestor
             $definition = $this->resolveDefinition($payload);
 
             $safePayload = $this->redaction->redact($payload);
+
+            // Idempotency guard: collapse an exact duplicate delivery of an
+            // already-terminal result instead of recreating findings/evidence.
+            // Retry resets a result back to Pending/executed_at=null, so a
+            // genuine retry still flows through the normal path below.
+            $existing = AssessmentResult::query()
+                ->where('assessment_api_item_id', $item->id)
+                ->where('security_test_definition_id', $definition->id)
+                ->first();
+
+            if ($existing !== null
+                && $existing->executed_at !== null
+                && in_array((string) $existing->status, self::TERMINAL_STATUSES, true)
+                && $this->payloadFingerprint($existing->raw_result) === $this->payloadFingerprint($safePayload)) {
+                $existing->loadMissing('findings');
+
+                return [
+                    'assessment_result_id' => $existing->id,
+                    'finding_id' => $existing->findings->first()?->id,
+                    'duplicate' => true,
+                ];
+            }
 
             $result = AssessmentResult::updateOrCreate(
                 [
@@ -166,6 +197,25 @@ class WorkerResultIngestor
                 'finding_id' => $finding?->id,
             ];
         });
+    }
+
+    /**
+     * Stable fingerprint of a redacted result payload used to detect exact
+     * duplicate worker deliveries.
+     */
+    private function payloadFingerprint(mixed $payload): string
+    {
+        $stable = is_array($payload) ? $payload : [];
+
+        // Timing fields differ between two deliveries of the same result and
+        // must not defeat duplicate detection.
+        foreach (['started_at', 'finished_at', 'executed_at', 'requests_sent', 'duration_ms'] as $key) {
+            unset($stable[$key]);
+        }
+
+        $encoded = json_encode($stable, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        return hash('sha256', $encoded === false ? serialize($stable) : $encoded);
     }
 
     private function resolveDefinition(array $payload): SecurityTestDefinition

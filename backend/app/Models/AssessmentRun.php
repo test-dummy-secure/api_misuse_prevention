@@ -15,6 +15,7 @@ class AssessmentRun extends Model
         'initiated_by',
         'approved_by',
         'status',
+        'mode',
         'scope',
         'approved_at',
         'started_at',

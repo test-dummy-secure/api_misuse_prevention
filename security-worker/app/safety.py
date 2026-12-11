@@ -133,40 +133,45 @@ def validate_job_safety(job: Job) -> list[str]:
     reasons: list[str] = []
 
     mode = job.mode.strip().lower()
-    if mode not in {"active-authorized", "passive"}:
+    if mode not in {"active-authorized", "passive", "metadata"}:
         reasons.append(
             "unsupported mode; this worker only runs explicitly authorized active or passive jobs"
         )
 
-    if job.scope.require_explicit_approval and not job.explicitly_approved:
-        reasons.append("explicit approval is required but the job has no approval flag")
+    # Metadata mode performs no target traffic. The runner additionally rejects
+    # metadata mode unless the selected module is explicitly metadata-only.
+    metadata_only = mode == "metadata"
 
-    environment = job.environment_name
-    if not environment:
-        reasons.append("job does not declare an environment")
-    elif not is_environment_approved(environment, job.scope.approved_environments):
-        reasons.append(
-            f"environment {environment!r} is not in scope.approved_environments"
-        )
+    if not metadata_only:
+        if job.scope.require_explicit_approval and not job.explicitly_approved:
+            reasons.append("explicit approval is required but the job has no approval flag")
 
-    violation = scope_violation_reason(job.api.url, job.scope.allow_hosts)
-    if violation:
-        reasons.append(violation)
-
-    try:
-        scheme, _host, _port = url_parts(job.api.url)
-        if scheme == "http" and not job.scope.allow_http:
+        environment = job.environment_name
+        if not environment:
+            reasons.append("job does not declare an environment")
+        elif not is_environment_approved(environment, job.scope.approved_environments):
             reasons.append(
-                "plain HTTP target is refused unless scope.allow_http is explicitly true"
+                f"environment {environment!r} is not in scope.approved_environments"
             )
-    except ScopeViolation as exc:
-        reasons.append(str(exc))
 
-    if not is_read_only_method(job.api.method):
-        reasons.append(
-            f"target method {job.api.method!r} may change state; only GET/HEAD/OPTIONS "
-            "are permitted by this worker"
-        )
+        violation = scope_violation_reason(job.api.url, job.scope.allow_hosts)
+        if violation:
+            reasons.append(violation)
+
+        try:
+            scheme, _host, _port = url_parts(job.api.url)
+            if scheme == "http" and not job.scope.allow_http:
+                reasons.append(
+                    "plain HTTP target is refused unless scope.allow_http is explicitly true"
+                )
+        except ScopeViolation as exc:
+            reasons.append(str(exc))
+
+        if not is_read_only_method(job.api.method):
+            reasons.append(
+                f"target method {job.api.method!r} may change state; only GET/HEAD/OPTIONS "
+                "are permitted by this worker"
+            )
 
     reasons.extend(raw_secret_issues(job))
     return list(dict.fromkeys(reasons))

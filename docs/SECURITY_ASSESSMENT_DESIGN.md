@@ -17,15 +17,51 @@ Define how the platform plans, authorizes, executes, ingests, and reports API se
 - Current worker policy allows only `GET`, `HEAD`, `OPTIONS`.
 - Unsupported/not-applicable checks return `Not Applicable`/`Not Tested` as appropriate; inconclusive remains inconclusive.
 
-## Assessment modes (target)
+## Assessment modes (implemented)
 
 | Mode | Intent | Default | Allowed actions |
 |---|---|---|---|
-| Passive | Metadata/configuration review only; no active probing beyond normal discovery metadata | **Production default** | Gateway metadata checks, schema/config review, no crafted exploit traffic |
-| Safe Active | Low-risk, read-only, explicitly authorized checks | Non-prod by explicit choice | GET/HEAD/OPTIONS, bounded rate/request budget, allowlisted hosts, controlled inputs |
-| Deep | Broader authorized testing with controlled identities/data | Explicit opt-in only | May include carefully scoped state-changing tests only with strong safeguards; never DoS/destructive/uncontrolled brute force |
+| `passive` | Metadata/configuration review only | No | Gateway policy audit and other definitions whose `applicability.execution` is `metadata`; **no target traffic** |
+| `safe_active` | Low-risk, read-only, explicitly authorized checks | **Yes** | GET/HEAD/OPTIONS, bounded rate/request budget, allowlisted hosts, controlled inputs |
+| `deep` | Broader authorized testing with controlled identities/data | Reserved | Not enabled in this deployment; API validation rejects it with a clear message |
 
-**Current state:** no first-class mode field; behavior is closest to Safe Active/read-only with explicit approval.
+The run stores `assessment_runs.mode` (default `safe_active`) and mirrors it into `scope.mode`.
+Omitting `mode` keeps the previous read-only behaviour exactly.
+
+Planner rules by mode:
+
+- `passive`: only definitions with `applicability.execution = metadata` are selected, regardless of engine or category. The worker job mode is `metadata`, which skips network-scope checks because no request is sent. The runner refuses `metadata` mode for any module that is not explicitly `metadata_only`.
+- `safe_active`: existing selection is unchanged. Definitions marked `applicability.opt_in` (gateway audit, business logic invariants, input validation reflection) run only when the operator lists their test key explicitly.
+- `deep`: rejected at creation until a separate approval workflow exists.
+
+## Gateway policy audit (model 2a)
+
+`GATEWAY_POLICY_AUDIT` is an opt-in, metadata-only definition. It reviews route plugin metadata already collected by discovery:
+
+- authentication plugin presence (key-auth/jwt-auth/openid-connect/etc.)
+- `hide_credentials` on auth plugins
+- rate limiting (`limit-req`/`limit-count`/`limit-conn`)
+- wildcard CORS, especially with credentials
+- serverless function plugins
+- request validation on write methods (observation only)
+
+The module reads `DiscoveredApi.plugins` and never calls the target API. It currently applies to APISIX routes; AWS API Gateway rows are reported as not applicable because that adapter does not expose plugin policy metadata. Missing controls are phrased as observations or low/medium configuration weaknesses where an upstream layer may still enforce them.
+
+## Coverage and risk ledger (additive)
+
+`GET /api/projects/{project}/coverage` and the project report `coverage_ledger` field summarize:
+
+- APIs discovered vs. APIs actually assessed
+- per-API latest result per test definition (passed/failed/blocked/inconclusive/not-tested/not-applicable)
+- coverage percentage based only on applicable results
+- open findings by severity
+- explainable risk score; every added point is listed as a factor
+
+Coverage is descriptive, not an assurance claim. Blocked, inconclusive, not-tested and not-applicable results never count as passed.
+
+## Idempotent result ingestion
+
+`WorkerResultIngestor` collapses an exact duplicate delivery of an already-terminal result. The fingerprint ignores timing fields (`started_at`, `finished_at`, `executed_at`, `requests_sent`) so a redelivered message does not recreate findings or evidence. A genuine retry resets the result to pending and still flows through the normal path.
 
 ## Safety and authorization controls
 
@@ -112,15 +148,34 @@ Rules:
 
 ## Current worker modules
 
-Registered test keys/categories include: BOLA/object access, broken auth token handling, object property exposure/data exposure, rate limit policy, BFLA/function access, security configuration, authorization/authentication/business logic/input validation modules where implemented. Actual execution depends on applicability and safe preflight.
+Registered test keys: `BOLA_OBJECT_ACCESS`, `BROKEN_AUTH_TOKEN_HANDLING`, `OBJECT_PROPERTY_EXPOSURE`, `RATE_LIMIT_POLICY`, `BFLA_FUNCTION_ACCESS`, `SECURITY_CONFIG_REVIEW`, `GATEWAY_POLICY_AUDIT`, `BUSINESS_LOGIC_INVARIANTS`, `INPUT_VALIDATION_REFLECTION`, plus `zap.passive_scan`/`zap.active_scan`. Category fallbacks remain for authorization, authentication, business logic, data exposure, gateway configuration, input validation, rate limiting, security configuration and ZAP.
+
+## Testing the assessment slice
+
+Worker unit tests (no live target required):
+
+```bash
+cd security-worker
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+Backend/API smoke test (requires MySQL, Redis and worker):
+
+1. Run migrations and seed definitions: `php artisan migrate` and `php artisan db:seed --class=SecurityTestDefinitionSeeder`.
+2. Synchronize an APISIX connection so `discovered_apis.plugins` is populated.
+3. Create a `passive` run for at least one API. Confirm `mode` is returned, start it, and verify a `GATEWAY_POLICY_AUDIT` result is produced with `requests_sent = 0`.
+4. Create a `safe_active` run without test keys and confirm the selection matches the previous defaults (no gateway audit unless explicitly requested).
+5. Re-post the same worker result payload to `/api/internal/worker/results` and confirm no duplicate findings/evidence rows appear.
+6. Call `GET /api/projects/{project}/coverage` and generate a JSON report; confirm the ledger and limitations are present.
 
 ## Gaps / next work
 
-1. First-class assessment mode field and policy enforcement.
-2. Test profile management and planner service.
+1. Environment-aware production safeguards and approval workflows (production defaults to passive).
+2. Test profile management and a richer planner with rationale per selected definition.
 3. Scheduling, pause/resume, progress events, per-job logs.
 4. Controlled credential/test identity model and secret references.
-5. Expand safe test modules and OWASP API Top 10 mapping coverage.
-6. Environment-aware production safeguards and approval workflows.
-7. Assessment detail UI with timeline/evidence/logs.
-8. Integration tests for dispatch -> worker -> ingestion -> report.
+5. Additional safe test modules and OWASP API Top 10 mapping coverage.
+6. Assessment detail UI with timeline/evidence/logs.
+7. Gateway adapters beyond APISIX/AWS (Kong/Azure/Apigee) — deferred until the standalone product is stable.
+8. Integration tests for dispatch -> worker -> ingestion -> report (worker unit tests exist; Laravel/CI wiring is still missing).

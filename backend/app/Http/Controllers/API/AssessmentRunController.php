@@ -117,6 +117,7 @@ class AssessmentRunController extends Controller
             'credential' => $run->credential,
             'assessment_credential_id' => $run->assessment_credential_id,
             'status' => $run->status,
+            'mode' => $run->mode,
             'scope' => $run->scope,
             'approved_at' => $run->approved_at?->toIso8601String(),
             'started_at' => $run->started_at?->toIso8601String(),

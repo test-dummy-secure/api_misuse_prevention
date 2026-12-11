@@ -11,7 +11,7 @@ import ProgressSpinner from 'primevue/progressspinner'
 import Tag from 'primevue/tag'
 import { useToast } from 'primevue/usetoast'
 import { useAutoRefresh } from '../composables/useAutoRefresh'
-import { listProjects, listEnvironments } from '../services/projects'
+import { listProjects, listEnvironments, getProjectCoverage } from '../services/projects'
 import { listDiscoveredApis } from '../services/discoveredApis'
 import {
   listAssessmentCredentials,
@@ -36,6 +36,8 @@ const projects = ref([])
 const environments = ref([])
 const apis = ref([])
 const credentials = ref([])
+const coverage = ref(null)
+const coverageLoading = ref(false)
 const loading = ref(false)
 const projectId = ref(null)
 const environmentId = ref(null)
@@ -52,6 +54,17 @@ const allowHttp = ref(false)
 const maxRequests = ref(20)
 const rateLimit = ref(2)
 const engine = ref('custom')
+const mode = ref('safe_active')
+const modeOptions = [
+  { label: 'Safe active (default, read-only)', value: 'safe_active', description: 'Sends only GET/HEAD/OPTIONS probes using the credentials you select. No writes or destructive requests.' },
+  { label: 'Passive (gateway metadata only)', value: 'passive', description: 'Sends no requests to the target. Reviews gateway route policy metadata already collected during discovery. Active-testing authorization is not required.' },
+]
+const modeHelp = computed(() => modeOptions.find((option) => option.value === mode.value)?.description || '')
+const topRiskApis = computed(() => (coverage.value?.apis || [])
+  .filter((api) => (api.tests?.total || 0) > 0)
+  .slice()
+  .sort((a, b) => (b.risk_score || 0) - (a.risk_score || 0))
+  .slice(0, 5))
 const engineOptions = [
   { label: 'Custom worker checks', value: 'custom' },
   { label: 'OWASP ZAP passive scan', value: 'zap' },
@@ -87,6 +100,7 @@ async function pollRun(runId) {
     if (['completed', 'failed', 'cancelled'].includes(status)) {
       stopPolling()
       await loadRuns()
+      await loadCoverage()
       toast.add({
         severity: status === 'completed' ? 'success' : status === 'failed' ? 'error' : 'warn',
         summary: `Assessment #${runId} ${status}`,
@@ -136,6 +150,18 @@ async function loadCredentials() {
     credentials.value = await listAssessmentCredentials(projectId.value)
   } catch (error) {
     credentials.value = []
+  }
+}
+
+async function loadCoverage() {
+  if (!projectId.value) { coverage.value = null; return }
+  coverageLoading.value = true
+  try {
+    coverage.value = await getProjectCoverage(projectId.value)
+  } catch (error) {
+    coverage.value = null
+  } finally {
+    coverageLoading.value = false
   }
 }
 
@@ -189,9 +215,11 @@ async function projectChanged() {
     const data = await listDiscoveredApis({ project_id: projectId.value, per_page: 100 })
     apis.value = data.items
     await loadCredentials()
+    await loadCoverage()
   } else {
     apis.value = []
     credentials.value = []
+    coverage.value = null
   }
 }
 
@@ -212,6 +240,7 @@ async function createRun() {
       required_role: requiredRole.value?.trim() || null,
       api_ids: apiIds.value,
       engine: isZapActive ? 'zap' : engine.value,
+      mode: mode.value,
       test_keys: isZapActive ? ['zap.active_scan'] : undefined,
       approved: approved.value,
       allow_http: allowHttp.value,
@@ -229,6 +258,7 @@ async function createRun() {
     approved.value = false
     allowHttp.value = false
     engine.value = 'custom'
+    mode.value = 'safe_active'
     showCredentialForm.value = false
     toast.add({ severity: 'success', summary: 'Assessment created', detail: `Run #${run.id} is ready.`, life: 4000 })
   } catch (error) {
@@ -310,7 +340,7 @@ onBeforeUnmount(() => {
     <Card>
       <template #title>Create assessment</template>
       <template #content>
-        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
           <div>
             <label class="field-label">Project</label>
             <Dropdown v-model="projectId" :options="projects" option-label="name" option-value="id" class="w-full" placeholder="Select project" @change="projectChanged" />
@@ -327,6 +357,20 @@ onBeforeUnmount(() => {
             <label class="field-label">Engine</label>
             <Dropdown v-model="engine" :options="engineOptions" option-label="label" option-value="value" class="w-full" />
           </div>
+          <div>
+            <label class="field-label">Assessment mode</label>
+            <Dropdown v-model="mode" :options="modeOptions" option-label="label" option-value="value" class="w-full" />
+          </div>
+        </div>
+
+        <div class="mt-3 rounded-lg border border-sky-200 bg-sky-50/50 p-3 text-xs text-slate-600 dark:border-sky-900 dark:bg-sky-950/20 dark:text-slate-300">
+          <p class="font-medium text-slate-700 dark:text-slate-200">{{ mode === 'passive' ? 'Passive mode' : 'Safe active mode' }}</p>
+          <p class="mt-1">{{ modeHelp }}</p>
+          <p class="mt-2">
+            This platform is <strong>out-of-band</strong>: it does not sit in the request path and cannot block live traffic.
+            Discovery is <strong>gateway-driven</strong> (APISIX / AWS management APIs) and does not crawl traffic or repositories.
+            Blocked, inconclusive and not-tested checks are reported as such and are never counted as passed.
+          </p>
         </div>
 
         <div class="mt-4 grid gap-4 md:grid-cols-2">
@@ -435,6 +479,62 @@ onBeforeUnmount(() => {
       </template>
     </Card>
 
+    <Card>
+      <template #title>
+        <div class="flex items-center justify-between gap-3">
+          <span>Coverage &amp; risk</span>
+          <Button v-if="projectId" label="Refresh" size="small" severity="secondary" outlined :loading="coverageLoading" @click="loadCoverage" />
+        </div>
+      </template>
+      <template #content>
+        <div v-if="!projectId" class="text-sm text-slate-500">Select a project to see coverage and risk.</div>
+        <div v-else-if="!coverage" class="text-sm text-slate-500">No coverage data yet. Run discovery and an assessment first.</div>
+        <template v-else>
+          <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div class="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+              <p class="text-xs uppercase tracking-wide text-slate-500">APIs assessed</p>
+              <p class="mt-1 text-2xl font-semibold">{{ coverage.summary.apis_assessed }} / {{ coverage.summary.apis_total }}</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+              <p class="text-xs uppercase tracking-wide text-slate-500">Coverage</p>
+              <p class="mt-1 text-2xl font-semibold">{{ coverage.summary.coverage_percentage }}%</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+              <p class="text-xs uppercase tracking-wide text-slate-500">Risk level</p>
+              <div class="mt-2">
+                <Tag :value="String(coverage.summary.risk_level).toUpperCase()" :severity="coverage.summary.risk_level === 'critical' || coverage.summary.risk_level === 'high' ? 'danger' : coverage.summary.risk_level === 'medium' ? 'warn' : coverage.summary.risk_level === 'unknown' ? 'secondary' : 'success'" />
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+              <p class="text-xs uppercase tracking-wide text-slate-500">Open findings</p>
+              <p class="mt-1 text-2xl font-semibold">{{ coverage.summary.open_findings.total }}</p>
+              <p class="text-xs text-slate-500">{{ coverage.summary.open_findings.critical }} critical · {{ coverage.summary.open_findings.high }} high</p>
+            </div>
+          </div>
+
+          <div v-if="topRiskApis.length" class="mt-4">
+            <p class="mb-2 text-sm font-medium">Highest-risk APIs</p>
+            <div class="space-y-2">
+              <div v-for="api in topRiskApis" :key="api.id" class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2 text-sm dark:border-slate-700">
+                <div class="min-w-0">
+                  <p class="truncate font-medium">{{ api.name || api.path }}</p>
+                  <p class="text-xs text-slate-500">{{ (api.methods || []).join(', ') }} {{ api.path }} · {{ api.tests.completed }}/{{ api.tests.applicable }} completed</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <Tag :value="`risk ${api.risk_score}`" :severity="api.risk_level === 'critical' || api.risk_level === 'high' ? 'danger' : api.risk_level === 'medium' ? 'warn' : 'secondary'" />
+                  <Tag :value="`${api.coverage_percentage}%`" severity="info" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p class="mt-3 text-xs text-slate-500">
+            Coverage counts only checks that actually ran. Blocked, inconclusive, not-tested and not-applicable results are never treated as passed.
+          </p>
+        </template>
+      </template>
+    </Card>
+
         <Card class="relative overflow-hidden">
       <template #title>
         <div class="flex items-center justify-between gap-3">
@@ -466,6 +566,7 @@ onBeforeUnmount(() => {
                 <strong>Assessment #{{ run.id }}</strong>
                 <Tag :value="run.status" :severity="run.status === 'completed' ? 'success' : run.status === 'cancelled' ? 'danger' : run.status === 'running' ? 'warn' : 'info'" />
                 <Tag v-if="run.scope?.engine" :value="String(run.scope.engine).toUpperCase()" severity="secondary" />
+                <Tag :value="(run.mode || run.scope?.mode) === 'passive' ? 'PASSIVE' : 'SAFE ACTIVE'" severity="info" />
               </div>
               <p class="mt-1 text-xs text-slate-500">
                 <span class="font-medium text-slate-600 dark:text-slate-300">Project:</span> {{ run.project?.name || 'Unknown project' }}

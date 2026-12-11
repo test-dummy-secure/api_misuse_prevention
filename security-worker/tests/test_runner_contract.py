@@ -41,8 +41,9 @@ class RunnerContractTests(unittest.TestCase):
         result = Runner(Settings()).process_payload(job)
 
         self.assertIsNotNone(result)
-        self.assertEqual(result.assessment_api_item_id, 3)
-        self.assertEqual(result.status.value, "Blocked")
+        self.assertIsInstance(result, list)
+        self.assertEqual(result[0].assessment_api_item_id, 3)
+        self.assertEqual(result[0].status.value, "Blocked")
 
 
 if __name__ == "__main__":

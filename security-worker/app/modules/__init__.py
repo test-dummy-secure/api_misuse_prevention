@@ -5,6 +5,7 @@ from .authorization import AuthorizationModule
 from .bola_idor import BolaIdorModule
 from .business_logic import BusinessLogicModule
 from .data_exposure import DataExposureModule
+from .gateway_policy import GatewayPolicyAuditModule
 from .input_validation import InputValidationModule
 from .rate_limit import RateLimitModule
 from .security_configuration import SecurityConfigurationModule
@@ -19,6 +20,9 @@ TEST_KEY_MODULES: dict[str, type[SecurityModule]] = {
     "RATE_LIMIT_POLICY": RateLimitModule,
     "BFLA_FUNCTION_ACCESS": AuthorizationModule,
     "SECURITY_CONFIG_REVIEW": SecurityConfigurationModule,
+    "GATEWAY_POLICY_AUDIT": GatewayPolicyAuditModule,
+    "BUSINESS_LOGIC_INVARIANTS": BusinessLogicModule,
+    "INPUT_VALIDATION_REFLECTION": InputValidationModule,
 }
 
 CATEGORY_MODULES: dict[str, type[SecurityModule]] = {
@@ -27,6 +31,7 @@ CATEGORY_MODULES: dict[str, type[SecurityModule]] = {
     "bola_idor": BolaIdorModule,
     "business_logic": BusinessLogicModule,
     "data_exposure": DataExposureModule,
+    "gateway_configuration": GatewayPolicyAuditModule,
     "input_validation": InputValidationModule,
     "rate_limiting": RateLimitModule,
     "security_configuration": SecurityConfigurationModule,

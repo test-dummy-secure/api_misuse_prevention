@@ -31,6 +31,11 @@ export async function listEnvironments(projectId) {
   return unwrapList(data)
 }
 
+export async function getProjectCoverage(projectId) {
+  const { data } = await api.get(`/projects/${projectId}/coverage`)
+  return data
+}
+
 export async function createEnvironment(projectId, payload) {
   const { data } = await api.post(`/projects/${projectId}/environments`, payload)
   return unwrap(data)

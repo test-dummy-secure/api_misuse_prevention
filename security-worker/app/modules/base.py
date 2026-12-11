@@ -38,6 +38,9 @@ class SecurityModule(ABC):
     key: str = ""
     category: str = ""
     owasp: str | None = None
+    # Metadata-only modules never send a request to the target API. Only these
+    # modules may run in the worker's metadata mode (passive assessment).
+    metadata_only: bool = False
 
     def applies(self, ctx: TestContext) -> tuple[bool, str]:
         """Return ``(applicable, reason_if_not)`` for this job."""

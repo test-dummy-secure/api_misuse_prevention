@@ -8,6 +8,7 @@ use App\Models\AssessmentRun;
 use App\Models\Project;
 use App\Models\ProjectReport;
 use App\Models\SecurityFinding;
+use App\Services\Analysis\CoverageService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -17,6 +18,10 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class ProjectReportController extends Controller
 {
     use EnsuresOwnership;
+
+    public function __construct(private readonly CoverageService $coverage)
+    {
+    }
 
     public function generate(Request $request, Project $project): JsonResponse
     {
@@ -347,6 +352,7 @@ class ProjectReportController extends Controller
                 'project' => $project->name,
                 'assessment_run_id' => $run?->id,
                 'engine' => $run?->scope['engine'] ?? null,
+                'mode' => $run?->mode ?? ($run?->scope['mode'] ?? null),
                 'discovered_api_count' => $apis->count(),
                 'project_api_count' => $allApis->count(),
                 'finding_count' => $findings->count(),
@@ -377,7 +383,9 @@ class ProjectReportController extends Controller
                 'completed_applicable_checks' => $completed,
                 'total_applicable_checks' => $applicable,
                 'percentage' => $applicable > 0 ? round(($completed / $applicable) * 100, 2) : 0,
+                'tests_not_counted_as_passed' => ['Blocked', 'Inconclusive', 'Not Tested', 'Not Applicable'],
             ],
+            'coverage_ledger' => $this->coverage->forProject($project),
             'sections' => $grouped,
             'assessment_results' => $assessmentResultsCompact,
             'severity_distribution' => $severity,
@@ -385,6 +393,9 @@ class ProjectReportController extends Controller
             'potential_vulnerabilities' => array_values(array_filter($findingsCompact, fn ($f) => ($f['classification'] ?? '') === 'Potential Vulnerability')),
             'findings' => $findingsCompact,
             'limitations' => [
+                'Discovery is gateway-driven: only APIs registered in the gateway management plane are inventoried.',
+                'Assessments are out-of-band: this platform does not sit in the request path and cannot block live traffic.',
+                'Passive mode performs gateway configuration review only and sends no requests to the target API.',
                 'Findings are derived only from completed assessment records.',
                 'Blocked, inconclusive and untested checks do not count as passed.',
                 'Reports do not provide an assurance claim for areas outside the assessment scope.',
@@ -415,13 +426,13 @@ class ProjectReportController extends Controller
         foreach ($payload['findings'] as $finding) {
             fputcsv($stream, [
                 'Finding',
-                $finding->assessmentResult?->testDefinition?->category,
-                $finding->title,
-                $finding->severity,
-                $finding->classification,
-                $finding->status,
-                $finding->discoveredApi?->path,
-                $finding->description,
+                $finding['test_key'] ?? '',
+                $finding['title'] ?? '',
+                $finding['severity'] ?? '',
+                $finding['classification'] ?? '',
+                $finding['status'] ?? '',
+                $finding['api'] ?? '',
+                $finding['description'] ?? '',
             ]);
         }
 

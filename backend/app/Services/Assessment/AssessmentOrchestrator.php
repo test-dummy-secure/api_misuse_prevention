@@ -14,6 +14,20 @@ use Illuminate\Validation\ValidationException;
 
 class AssessmentOrchestrator
 {
+    /**
+     * Test definitions whose applicability marks them as metadata-only do not
+     * send traffic to the target API. They are the only checks allowed in
+     * passive mode and are never auto-selected in safe_active mode.
+     */
+    private const MODE_PASSIVE = 'passive';
+    private const MODE_SAFE_ACTIVE = 'safe_active';
+    private const MODE_DEEP = 'deep';
+
+    private const SUPPORTED_MODES = [
+        self::MODE_PASSIVE,
+        self::MODE_SAFE_ACTIVE,
+    ];
+
     public function __construct(private readonly AuditService $audit)
     {
     }
@@ -21,6 +35,13 @@ class AssessmentOrchestrator
     public function create(array $data, int $actorId): AssessmentRun
     {
         $engine = $data['engine'] ?? 'custom';
+        $mode = $this->normaliseMode($data['mode'] ?? null);
+
+        if ($mode === self::MODE_DEEP) {
+            throw ValidationException::withMessages([
+                'mode' => 'Deep mode is not enabled in this deployment. Use passive or safe_active.',
+            ]);
+        }
 
         $run = AssessmentRun::create([
             'project_id' => $data['project_id'],
@@ -29,10 +50,12 @@ class AssessmentOrchestrator
             'initiated_by' => $actorId,
             'approved_by' => $data['approved'] ? $actorId : null,
             'status' => 'pending',
+            'mode' => $mode,
             'scope' => [
                 'api_ids' => array_values(array_unique($data['api_ids'])),
                 'test_keys' => array_values(array_unique($data['test_keys'] ?? [])),
                 'engine' => $engine,
+                'mode' => $mode,
                 'approved' => (bool) $data['approved'],
                 'rate_limit_per_second' => $data['rate_limit_per_second'] ?? 2,
                 'max_requests' => $data['max_requests'] ?? 20,
@@ -61,6 +84,7 @@ class AssessmentOrchestrator
             'environment_id' => $run->environment_id,
             'api_count' => count($data['api_ids']),
             'approved' => (bool) $data['approved'],
+            'mode' => $run->mode,
         ], $actorId);
 
         return $run;
@@ -69,7 +93,11 @@ class AssessmentOrchestrator
     public function start(AssessmentRun $run, int $actorId): AssessmentRun
     {
         $scope = is_array($run->scope) ? $run->scope : [];
-        if (! ($scope['approved'] ?? false) || ! $run->approved_at) {
+        $runMode = $this->normaliseMode($run->mode ?? ($scope['mode'] ?? null));
+
+        // Passive runs send no target traffic, so they do not need the active
+        // testing authorization flag. Every traffic-sending mode still does.
+        if ($runMode !== self::MODE_PASSIVE && (! ($scope['approved'] ?? false) || ! $run->approved_at)) {
             throw ValidationException::withMessages([
                 'approved' => 'The assessment requires explicit authorization before it can start.',
             ]);
@@ -155,7 +183,12 @@ class AssessmentOrchestrator
             return 0;
         }
 
-        $definitions = $this->definitionsFor($api, $scope['test_keys'] ?? [], $scope['engine'] ?? 'custom');
+        $definitions = $this->definitionsFor(
+            $api,
+            $scope['test_keys'] ?? [],
+            $scope['engine'] ?? 'custom',
+            $this->normaliseMode($scope['mode'] ?? null)
+        );
         $dispatched = 0;
 
         foreach ($definitions as $definition) {
@@ -183,17 +216,23 @@ class AssessmentOrchestrator
         return $dispatched;
     }
 
-    private function definitionsFor(DiscoveredApi $api, array $testKeys, string $engine = 'custom'): array
-    {
+    private function definitionsFor(
+        DiscoveredApi $api,
+        array $testKeys,
+        string $engine = 'custom',
+        string $mode = self::MODE_SAFE_ACTIVE
+    ): array {
         $query = SecurityTestDefinition::query()->where('active', true);
-        if ($testKeys !== []) {
+        // Passive mode always evaluates every metadata-only definition; an
+        // active-mode test-key allowlist does not apply to it.
+        if ($testKeys !== [] && $mode !== self::MODE_PASSIVE) {
             $query->whereIn('key', $testKeys);
         }
 
-        if ($engine === 'zap' && $testKeys === []) {
+        if ($mode !== self::MODE_PASSIVE && $engine === 'zap' && $testKeys === []) {
             $query->where('key', 'zap.passive_scan');
         }
-        if ($engine === 'all' && $testKeys === []) {
+        if ($mode !== self::MODE_PASSIVE && $engine === 'all' && $testKeys === []) {
             // Run custom checks plus both ZAP scans in one run.
             $query->where(function ($q) {
                 $q->where('key', 'not like', 'zap.%')
@@ -207,17 +246,38 @@ class AssessmentOrchestrator
             ->filter()
             ->all();
 
-        return $query->get()->filter(function (SecurityTestDefinition $definition) use ($methods, $categories, $engine, $testKeys): bool {
+        return $query->get()->filter(function (SecurityTestDefinition $definition) use ($methods, $categories, $engine, $testKeys, $mode): bool {
             $isZap = str_starts_with($definition->key, 'zap.');
 
-            if ($engine === 'zap' && ! $isZap) {
+            if ($mode !== self::MODE_PASSIVE && $engine === 'zap' && ! $isZap) {
                 return false;
             }
-            if ($engine === 'custom' && $isZap && ! in_array($definition->key, $testKeys, true)) {
+            if ($mode !== self::MODE_PASSIVE && $engine === 'custom' && $isZap && ! in_array($definition->key, $testKeys, true)) {
                 return false;
             }
 
             $applicability = $definition->applicability ?? [];
+            $isExplicit = in_array($definition->key, $testKeys, true);
+            $isMetadataOnly = strtolower((string) ($applicability['execution'] ?? '')) === 'metadata';
+            $isOptIn = (bool) ($applicability['opt_in'] ?? false);
+
+            // Passive mode is metadata-only by design: it never sends a request
+            // to the target API.
+            if ($mode === self::MODE_PASSIVE) {
+                return $isMetadataOnly;
+            }
+
+            // Opt-in definitions (gateway audit, business logic, input
+            // validation) only run when an operator selects them explicitly.
+            // This keeps the default safe_active selection unchanged.
+            if ($isExplicit && ($isOptIn || $isMetadataOnly)) {
+                return true;
+            }
+
+            if (($isOptIn || $isMetadataOnly) && ! $isExplicit) {
+                return false;
+            }
+
             $requiredMethods = array_map('strtoupper', $applicability['methods'] ?? []);
             $hasWildcardMethod = in_array('*', $methods, true) || in_array('ANY', $methods, true);
             // BFLA is commonly tested on privileged read endpoints too; worker is read-only safe mode.
@@ -236,6 +296,23 @@ class AssessmentOrchestrator
             return $categories === [] || in_array($category, $categories, true)
                 || in_array($category, ['configuration', 'authorization'], true);
         })->values()->all();
+    }
+
+    /**
+     * Normalise an assessment mode. Unknown or missing values fall back to the
+     * current read-only behaviour so existing payloads keep working unchanged.
+     */
+    private function normaliseMode(?string $mode): string
+    {
+        $mode = strtolower(trim((string) $mode));
+
+        if ($mode === self::MODE_DEEP) {
+            return self::MODE_DEEP;
+        }
+
+        return in_array($mode, self::SUPPORTED_MODES, true)
+            ? $mode
+            : self::MODE_SAFE_ACTIVE;
     }
 
     private function dispatchResult(
@@ -267,9 +344,15 @@ class AssessmentOrchestrator
         }
 
         $isZap = str_starts_with($definition->key, 'zap.');
-        $mode = $isZap
-            ? (str_contains($definition->key, 'active') ? 'active-authorized' : 'passive')
-            : 'active-authorized';
+        $assessmentMode = $this->normaliseMode($scope['mode'] ?? null);
+        $isMetadataOnly = strtolower((string) (($definition->applicability ?? [])['execution'] ?? '')) === 'metadata';
+        $mode = $isMetadataOnly
+            ? 'metadata'
+            : ($assessmentMode === self::MODE_PASSIVE
+                ? 'passive'
+                : ($isZap
+                    ? (str_contains($definition->key, 'active') ? 'active-authorized' : 'passive')
+                    : 'active-authorized'));
 
         $headers = $this->credentialHeaders($credential);
         $secondaryHeaders = $this->credentialHeaders($secondaryCredential);
@@ -280,6 +363,18 @@ class AssessmentOrchestrator
             'gateway_resource_id' => $api->external_route_id,
             'engine' => $scope['engine'] ?? 'custom',
             'auth_profile' => $credential?->name,
+            'assessment_mode' => $assessmentMode,
+            // Read-only gateway metadata used by the gateway policy audit. These
+            // values already exist in DiscoveredApi; nothing new is fetched.
+            'gateway_path' => $api->path,
+            'gateway_methods' => $api->methods,
+            'gateway_hosts' => $api->hosts,
+            'gateway_service' => $api->service_name,
+            'gateway_exposure' => $api->exposure,
+            'gateway_status' => $api->status,
+            'gateway_type' => $api->gatewayConnection?->type,
+            'gateway_labels' => is_array($api->labels) ? $api->labels : (object) [],
+            'gateway_plugins' => is_array($api->plugins) ? $api->plugins : (object) [],
         ];
 
         // Explicit BOLA/BFLA context (no guessing). Only include when provided.

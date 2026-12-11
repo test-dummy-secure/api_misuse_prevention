@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\API\AuthController;
+use App\Http\Controllers\API\CoverageController;
 use App\Http\Controllers\API\DashboardController;
 use App\Http\Controllers\API\DiscoveredApiController;
 use App\Http\Controllers\API\EnvironmentController;
@@ -71,5 +72,6 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::patch('/findings/{finding}/status', [SecurityFindingController::class, 'updateStatus']);
 
     Route::post('/projects/{project}/reports', [ProjectReportController::class, 'generate']);
+    Route::get('/projects/{project}/coverage', [CoverageController::class, 'show']);
     Route::get('/reports/{report}/download', [ProjectReportController::class, 'download']);
 });

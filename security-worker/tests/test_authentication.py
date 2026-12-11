@@ -6,6 +6,7 @@ from typing import Any
 from app.http import HttpObservation
 from app.models import Evidence, FindingClassification, Severity, Status
 from app.modules.authentication import AuthenticationModule
+from app.redaction import Redactor
 
 
 def observation(status_code: int, body: str = "") -> HttpObservation:
@@ -32,6 +33,7 @@ class FakeContext:
         self.metadata = metadata or {}
         self.primary_credential_available = primary_credential_available
         self.requests: list[dict[str, Any]] = []
+        self.redactor = Redactor()
 
     def get(self, **kwargs: Any) -> HttpObservation:
         self.requests.append(kwargs)

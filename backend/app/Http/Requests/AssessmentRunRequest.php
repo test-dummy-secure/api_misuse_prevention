@@ -24,6 +24,9 @@ class AssessmentRunRequest extends FormRequest
             'test_keys' => ['nullable', 'array'],
             'test_keys.*' => ['string', 'exists:security_test_definitions,key'],
             'engine' => ['nullable', 'string', 'in:custom,zap,all'],
+            // Assessment mode is additive. Omitted values keep the current
+            // read-only, explicitly-approved behaviour (safe_active).
+            'mode' => ['nullable', 'string', 'in:passive,safe_active,deep'],
             'approved' => ['required', 'boolean'],
             'rate_limit_per_second' => ['nullable', 'numeric', 'min:0.1', 'max:100'],
             'max_requests' => ['nullable', 'integer', 'min:1', 'max:500'],

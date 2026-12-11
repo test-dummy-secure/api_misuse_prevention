@@ -89,6 +89,51 @@ class SecurityTestDefinitionSeeder extends Seeder
                 'active' => true,
             ],
             [
+                'key' => 'GATEWAY_POLICY_AUDIT',
+                'name' => 'Gateway Policy Audit',
+                'category' => 'gateway_configuration',
+                'description' => 'Review gateway route metadata (authentication, rate limiting, CORS, IP restriction, schema validation) without sending requests to the target API.',
+                'owasp_refs' => ['API8:2023', 'API4:2023'],
+                'applicability' => [
+                    'methods' => [],
+                    'requires' => ['gateway_metadata'],
+                    // Metadata-only checks run without target traffic and are
+                    // the only checks eligible in passive mode.
+                    'execution' => 'metadata',
+                    'opt_in' => true,
+                ],
+                'severity_default' => 'Medium',
+                'active' => true,
+            ],
+            [
+                'key' => 'BUSINESS_LOGIC_INVARIANTS',
+                'name' => 'Business Logic Invariants (read-only)',
+                'category' => 'business_logic',
+                'description' => 'Evaluate operator-declared, read-only business invariant expectations against a GET response. No state-changing requests are sent.',
+                'owasp_refs' => ['API6:2023'],
+                'applicability' => [
+                    'methods' => ['GET', 'HEAD'],
+                    'requires' => ['read_only_invariants'],
+                    'opt_in' => true,
+                ],
+                'severity_default' => 'Medium',
+                'active' => true,
+            ],
+            [
+                'key' => 'INPUT_VALIDATION_REFLECTION',
+                'name' => 'Input Validation Reflection Probe',
+                'category' => 'input_validation',
+                'description' => 'Append a harmless marker to a GET query parameter and review the response for reflection, SQL error signatures or verbose debug output. Never attempts exploitation.',
+                'owasp_refs' => ['API3:2023'],
+                'applicability' => [
+                    'methods' => ['GET'],
+                    'requires' => ['benign_input_probe'],
+                    'opt_in' => true,
+                ],
+                'severity_default' => 'Medium',
+                'active' => true,
+            ],
+            [
                 'key' => 'zap.passive_scan',
                 'name' => 'OWASP ZAP Passive Scan',
                 'category' => 'zap',

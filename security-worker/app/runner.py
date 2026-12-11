@@ -202,6 +202,25 @@ class Runner:
                 redactor=redactor,
             )
 
+        if job.mode.strip().lower() == "metadata" and not getattr(module, "metadata_only", False):
+            now = utc_now()
+            return self._result(
+                job,
+                status=Status.BLOCKED,
+                classification=FindingClassification.INCONCLUSIVE,
+                severity=Severity.INFORMATIONAL,
+                summary="metadata mode only permits metadata-only modules",
+                reason=(
+                    f"module {getattr(module, 'key', 'unknown')!r} sends target traffic "
+                    "and is not allowed in metadata mode"
+                ),
+                evidence=[],
+                started_at=started_at,
+                finished_at=now,
+                requests_sent=0,
+                redactor=redactor,
+            )
+
         cancellation = CancellationCheck(
             self.redis,
             f"{self.settings.cancel_key_prefix}{job.assessment_run_id}",
@@ -230,7 +249,8 @@ class Runner:
         )
         try:
             # Preflight when auth headers/credential were supplied: fail clearly on 401/403.
-            if job.api.headers:
+            # Metadata-only jobs send no traffic, so they skip the preflight.
+            if job.api.headers and job.mode.strip().lower() != "metadata":
                 try:
                     preflight = client.request(job.api.method, job.api.url)
                     if preflight.status_code in (401, 403):
